@@ -34,6 +34,19 @@ Messages from anyone else who finds your bot are ignored.
 > the first command is fast too. The very first lights command after
 > updating may still do one cloud fetch to build the cache (or tap
 > **Find my bulbs** once to build it immediately).
+>
+> **Upgrading to 1.3.1:** just install it over 1.3 — same signing key,
+> no uninstall, all settings carry over, and the bridge should restart
+> itself after the update (1.3 added auto-restart). If it doesn't come
+> back on its own (some phones restrict background starts), open
+> CybermanWatch and tap Stop bridge, then Start bridge.
+>
+> **1.3.1 menu fix:** Mercury on the watch does not display Telegram
+> inline buttons, so the menu is now a **numbered text menu**: send
+> `menu`, then reply with a number (1 = Lights, 2 = Music, 3 = Phone,
+> 4 = Status, 0 = back/close). After an action the submenu is re-sent
+> so you can keep replying with numbers. The tappable buttons still
+> ride along and work in Telegram on your phone.
 
 ---
 
@@ -87,7 +100,16 @@ Messages from anyone else who finds your bot are ignored.
 ### 5. Commands (message your bot from Telegram / Mercury)
 - `pause`, `play`, `toggle`, `skip`, `back` — music control
 - `vol+`, `vol-` — volume
-- `controls` — sends tappable music buttons
+- `menu` — numbered text menu (aliases: `gui`, `buttons`, `panel`).
+  Mercury on the watch doesn't show Telegram inline buttons, so reply
+  with a number: 1 Lights, 2 Music, 3 Phone, 4 Status, 0 back/close.
+  Submenus work the same way (e.g. Lights: 1 on, 2 off, 11 status,
+  0 back) and are re-sent after each action. A menu stays active for
+  15 minutes; a number with no menu open just prompts you to send
+  `menu`. `lights`, `music`, `phone` jump straight to that submenu,
+  and `back` goes back while a menu is open. In Telegram on your
+  phone the same menus also have tappable buttons.
+- `controls` — opens the Music menu directly
 - `reply <text>` — replies to the most recent message notification
 - `dismiss` — clears phone notifications
 - `ring` / `stop` — find your phone (max-volume alarm for 15s)
@@ -180,6 +202,8 @@ Kotlin, single module, minSdk 26 / targetSdk 34, package
 `build-manual.sh` builds the APK with kotlinc + aapt2/d8/apksigner.
 Unit tests cover command parsing, dedupe, formatting, and the AiDot
 protocol (framing, AES, login/action JSON, discovery, bulb parsing,
-cache codec, parallel bulb runner) — 25 tests. Version 1.2
-(versionCode 3). The release signing key is not included in this
+cache codec, parallel bulb runner) and the menu callback mapping,
+numbered text-menu rendering, and number resolution — 33 tests.
+Version 1.3.1
+(versionCode 5). The release signing key is not included in this
 repository; build with your own keystore (see `build-manual.sh`).

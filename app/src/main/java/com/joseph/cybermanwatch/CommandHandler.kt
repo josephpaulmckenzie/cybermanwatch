@@ -47,6 +47,7 @@ class CommandHandler(private val context: Context) {
                 Command.REPLY -> reply(parsed.argument)
                 Command.LIGHTS -> AiDotController(context).execute(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
+                Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
                 Command.HELP -> HELP_TEXT
                 Command.UNKNOWN -> "🤔 Unknown command. Send 'help' for the list."
@@ -253,11 +254,13 @@ class CommandHandler(private val context: Context) {
 
     companion object {
         const val CONTROLS_MARKER = "__CONTROLS__"
+        const val MENU_MARKER = "__MENU__"
         const val HELP_TEXT = """⌚ CybermanWatch commands:
+menu — numbered menu (reply with a number)
 pause / play / toggle
 skip / back
 vol+ / vol-
-controls — music buttons
+controls — music menu
 reply <text> — reply to last message
 dismiss — clear notifications
 ring / stop — find phone

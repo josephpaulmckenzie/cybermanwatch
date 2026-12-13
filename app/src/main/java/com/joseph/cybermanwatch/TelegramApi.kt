@@ -18,17 +18,40 @@ class TelegramApi(private val token: String) {
         val chatId: Long,
         val text: String?,
         val callbackData: String?,
-        val callbackQueryId: String?
+        val callbackQueryId: String?,
+        val messageId: Long = 0
     )
 
-    fun sendMessage(chatId: Long, text: String, withControls: Boolean = false): Boolean {
+    fun sendMessage(
+        chatId: Long, text: String,
+        keyboard: List<List<MenuButton>>? = null
+    ): Boolean {
         val body = JSONObject()
             .put("chat_id", chatId)
             .put("text", text)
             .put("disable_web_page_preview", true)
-        if (withControls) body.put("reply_markup", controlsKeyboard())
+        if (keyboard != null) body.put("reply_markup", keyboardJson(keyboard))
         return post("sendMessage", body) != null
     }
+
+    /** Edits a bot message in place (menu navigation without new buzzes). */
+    fun editMessage(
+        chatId: Long, messageId: Long, text: String,
+        keyboard: List<List<MenuButton>>? = null
+    ): Boolean {
+        if (messageId == 0L) return false
+        val body = JSONObject()
+            .put("chat_id", chatId)
+            .put("message_id", messageId)
+            .put("text", text)
+            .put("disable_web_page_preview", true)
+        if (keyboard != null) body.put("reply_markup", keyboardJson(keyboard))
+        return post("editMessageText", body) != null
+    }
+
+    /** Registers the bot command list; failures are non-fatal. */
+    fun setMyCommands(): Boolean =
+        post("setMyCommands", JSONObject(BotCommands.json())) != null
 
     fun answerCallback(callbackQueryId: String, text: String = "") {
         val body = JSONObject().put("callback_query_id", callbackQueryId)
@@ -52,7 +75,7 @@ class TelegramApi(private val token: String) {
             when {
                 msg != null -> {
                     val chatId = msg.optJSONObject("chat")?.optLong("id", 0) ?: 0
-                    updates.add(Update(updateId, chatId, msg.optString("text").ifEmpty { null }, null, null))
+                    updates.add(Update(updateId, chatId, msg.optString("text").ifEmpty { null }, null, null, msg.optLong("message_id", 0)))
                 }
                 cb != null -> {
                     val chatId = cb.optJSONObject("message")
@@ -60,7 +83,8 @@ class TelegramApi(private val token: String) {
                     updates.add(
                         Update(
                             updateId, chatId, null,
-                            cb.optString("data").ifEmpty { null }, cb.optString("id").ifEmpty { null }
+                            cb.optString("data").ifEmpty { null }, cb.optString("id").ifEmpty { null },
+                            cb.optJSONObject("message")?.optLong("message_id", 0) ?: 0
                         )
                     )
                 }
@@ -93,14 +117,19 @@ class TelegramApi(private val token: String) {
         return json.optJSONObject("result")?.optString("username")
     }
 
-    private fun controlsKeyboard(): JSONObject {
-        fun btn(label: String, data: String) =
-            JSONObject().put("text", label).put("callback_data", data)
-        val rows = JSONArray()
-            .put(JSONArray().put(btn("⏮ Back", "prev")).put(btn("⏯ Play/Pause", "toggle")).put(btn("⏭ Skip", "next")))
-            .put(JSONArray().put(btn("🔉 Vol-", "vol-")).put(btn("🔊 Vol+", "vol+")))
-            .put(JSONArray().put(btn("🔔 Ring phone", "ring")).put(btn("🔦 Flashlight", "flashlight")))
-        return JSONObject().put("inline_keyboard", rows)
+    private fun keyboardJson(rows: List<List<MenuButton>>): JSONObject {
+        val jsonRows = JSONArray()
+        for (row in rows) {
+            val jsonRow = JSONArray()
+            for (btn in row) {
+                jsonRow.put(
+                    JSONObject().put("text", btn.label)
+                        .put("callback_data", btn.callbackData)
+                )
+            }
+            jsonRows.put(jsonRow)
+        }
+        return JSONObject().put("inline_keyboard", jsonRows)
     }
 
     private fun get(path: String, readTimeoutMs: Int): JSONObject? = request("GET", path, null, readTimeoutMs)

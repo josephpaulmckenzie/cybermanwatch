@@ -24,6 +24,11 @@ class BridgeService : Service() {
     private var worker: Thread? = null
     private lateinit var handler: CommandHandler
 
+    // Numbered text-menu state (Mercury can't show inline buttons, so
+    // Joseph replies with a number). Single authorized chat only.
+    @Volatile private var menuScreen: MenuScreen? = null
+    @Volatile private var menuAtMs: Long = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -39,6 +44,19 @@ class BridgeService : Service() {
         if (!running) {
             running = true
             worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop() }
+            // Register the bot command list (fire-and-forget) so clients
+            // with a command menu offer taps.
+            thread(name = "set-commands", isDaemon = true) {
+                try {
+                    val prefs = Prefs(this)
+                    if (prefs.isConfigured()) {
+                        val ok = TelegramApi(prefs.botToken).setMyCommands()
+                        android.util.Log.i("CybermanWatch", "setMyCommands: $ok")
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("CybermanWatch", "setMyCommands failed", e)
+                }
+            }
         }
         return START_STICKY
     }
@@ -85,18 +103,153 @@ class BridgeService : Service() {
         // SECURITY: only Joseph's configured chat may control the phone.
         if (update.chatId != prefs.chatId || prefs.chatId == 0L) return
 
-        val rawText = update.text ?: update.callbackData ?: return
-        val parsed = CommandParser.parse(rawText)
-        val reply = handler.execute(parsed) ?: return
+        // Inline-button taps (phone Telegram; Mercury doesn't render
+        // them): navigate or run the mapped typed command, editing the
+        // menu message in place. Falls back to a fresh message if the
+        // edit is rejected. Also sets text-menu state so number replies
+        // work afterwards.
+        if (update.callbackData != null) {
+            if (update.callbackQueryId != null) api.answerCallback(update.callbackQueryId)
+            when (val cb = Menu.parseCallback(update.callbackData)) {
+                is MenuCallback.Nav -> {
+                    setMenu(cb.screen)
+                    showMenu(api, prefs, update.messageId, cb.screen, null)
+                }
+                is MenuCallback.Action -> {
+                    val result = handler.execute(CommandParser.parse(cb.commandText))
+                    setMenu(cb.screen)
+                    showMenu(api, prefs, update.messageId, cb.screen, result)
+                }
+                null -> {
+                    val reply = handler.execute(CommandParser.parse(update.callbackData))
+                    if (reply != null) api.sendMessage(prefs.chatId, reply)
+                }
+            }
+            return
+        }
 
-        if (update.callbackQueryId != null) {
-            api.answerCallback(update.callbackQueryId)
+        val rawText = update.text ?: return
+        val trimmed = rawText.trim()
+        val word = trimmed.removePrefix("/").substringBefore('@').lowercase()
+
+        // Bare number: only meaningful while a menu is active.
+        val number = trimmed.toIntOrNull()
+        if (number != null && trimmed.all { it.isDigit() }) {
+            handleNumber(api, prefs, number)
+            return
         }
-        if (reply == CommandHandler.CONTROLS_MARKER) {
-            api.sendMessage(prefs.chatId, "🎵 Music controls:", withControls = true)
-        } else {
-            api.sendMessage(prefs.chatId, reply)
+
+        // Section words jump straight to that menu (also what the
+        // setMyCommands taps send: /menu /lights /music /phone).
+        val section = when (word) {
+            "menu", "gui", "buttons", "panel" -> MenuScreen.MAIN
+            "lights", "light", "bulb", "bulbs" ->
+                if (trimmed.contains(' ')) null else MenuScreen.LIGHTS
+            "music", "controls", "remote" -> MenuScreen.MUSIC
+            "phone" -> MenuScreen.PHONE
+            else -> null
         }
+        if (section != null) {
+            setMenu(section)
+            showMenu(api, prefs, 0, section, null)
+            return
+        }
+
+        // `back` inside a menu goes back (outside a menu it stays the
+        // music prev-track command, handled below).
+        if (word == "back" && activeMenu() != null) {
+            handleNumber(api, prefs, 0)
+            return
+        }
+
+        // `status` inside a menu: run it, then re-show the current menu.
+        val current = activeMenu()
+        if (word == "status" && current != null) {
+            val result = handler.execute(CommandParser.parse("status"))
+            setMenu(current)
+            showMenu(api, prefs, 0, current, result)
+            return
+        }
+
+        // Any other typed command works as before and clears menu state.
+        clearMenu()
+        val reply = handler.execute(CommandParser.parse(rawText)) ?: return
+        when (reply) {
+            CommandHandler.MENU_MARKER -> {
+                setMenu(MenuScreen.MAIN)
+                showMenu(api, prefs, 0, MenuScreen.MAIN, null)
+            }
+            CommandHandler.CONTROLS_MARKER -> {
+                setMenu(MenuScreen.MUSIC)
+                showMenu(api, prefs, 0, MenuScreen.MUSIC, null)
+            }
+            else -> api.sendMessage(prefs.chatId, reply)
+        }
+    }
+
+    private fun setMenu(screen: MenuScreen) {
+        menuScreen = screen
+        menuAtMs = System.currentTimeMillis()
+    }
+
+    private fun clearMenu() {
+        menuScreen = null
+        menuAtMs = 0
+    }
+
+    /** Active menu screen, or null if none / expired (15 minutes). */
+    private fun activeMenu(): MenuScreen? {
+        val screen = menuScreen ?: return null
+        if (System.currentTimeMillis() - menuAtMs > MENU_TTL_MS) {
+            clearMenu()
+            return null
+        }
+        return screen
+    }
+
+    private fun handleNumber(api: TelegramApi, prefs: Prefs, number: Int) {
+        val screen = activeMenu()
+        if (screen == null) {
+            api.sendMessage(
+                prefs.chatId,
+                "No menu open. Send 'menu', then reply with a number."
+            )
+            return
+        }
+        when (val choice = Menu.resolveNumber(screen, number)) {
+            is MenuChoice.Nav -> {
+                setMenu(choice.screen)
+                showMenu(api, prefs, 0, choice.screen, null)
+            }
+            is MenuChoice.Action -> {
+                val result = handler.execute(CommandParser.parse(choice.commandText))
+                setMenu(choice.screen)
+                showMenu(api, prefs, 0, choice.screen, result)
+            }
+            MenuChoice.Close -> {
+                clearMenu()
+                api.sendMessage(prefs.chatId, "Menu closed. Send 'menu' anytime.")
+            }
+            MenuChoice.Invalid -> {
+                val max = Menu.numberedEntries(screen).size
+                setMenu(screen)
+                showMenu(api, prefs, 0, screen, "Pick 0-$max.")
+            }
+        }
+    }
+
+    private fun showMenu(
+        api: TelegramApi, prefs: Prefs, editMessageId: Long,
+        screen: MenuScreen, resultText: String?
+    ) {
+        // Numbered text is the watch GUI; inline keyboard rides along
+        // for Telegram on the phone.
+        val text = if (resultText.isNullOrBlank()) Menu.text(screen)
+            else resultText + "\n\n" + Menu.text(screen)
+        val keyboard = Menu.buttons(screen)
+        val edited = editMessageId != 0L &&
+            api.editMessage(prefs.chatId, editMessageId, text, keyboard)
+        if (!edited) api.sendMessage(prefs.chatId, text, keyboard)
     }
 
     private fun sleepQuietly(ms: Long) {
@@ -135,6 +288,7 @@ class BridgeService : Service() {
     }
 
     companion object {
+        private const val MENU_TTL_MS = 15 * 60 * 1000L
         private const val CHANNEL_ID = "spark_bridge"
         private const val NOTIF_ID = 1001
 
