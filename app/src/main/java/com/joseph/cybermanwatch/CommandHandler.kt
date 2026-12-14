@@ -29,6 +29,9 @@ class CommandHandler(private val context: Context) {
     /** Set by BridgeService: delivers a photo (Mac screenshot) to the chat. */
     @Volatile var photoSink: ((ByteArray, String) -> Boolean)? = null
 
+    /** Set by BridgeService: refresh FGS type before camera capture. */
+    @Volatile var beforePhoto: (() -> Unit)? = null
+
     /** Executes a command; returns a reply string to send back to Telegram (or null). */
     fun execute(parsed: ParsedCommand): String? {
         return try {
@@ -51,6 +54,9 @@ class CommandHandler(private val context: Context) {
                 Command.LIGHTS -> AiDotController(context).execute(parsed.argument)
                 Command.MAC -> mac(parsed.argument)
                 Command.SPARK -> spark(parsed.argument)
+                Command.CLIP -> clip(parsed.argument)
+                Command.PHOTO -> photo(parsed.argument)
+                Command.BATTERY -> battery()
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
@@ -302,6 +308,55 @@ class CommandHandler(private val context: Context) {
                 "internet and try again."
     }
 
+    // --- v1.6: clipboard / camera / battery ---
+
+    private fun clip(text: String): String {
+        if (text.isBlank())
+            return "📋 Usage: clip <text> puts text on your phone clipboard.\n" +
+                "'mac clipboard' reads your Mac clipboard; " +
+                "'mac clip <text>' sets it."
+        return if (PhoneClipboard.set(context, text))
+            "📋 On your phone clipboard (${text.length} chars). Paste away."
+        else "📋 Couldn't set the phone clipboard. Try again with the phone unlocked."
+    }
+
+    private fun photo(arg: String): String {
+        val front = arg in setOf("front", "selfie", "face")
+        if (arg.isNotEmpty() && !front && arg !in setOf("back", "rear"))
+            return "📷 Usage: photo (back camera) or photo front."
+        if (!CameraCapture.hasPermission(context))
+            return "📷 Camera permission not granted yet. Open CybermanWatch " +
+                "on your phone, Step 3 — Permissions, tap 'Grant camera " +
+                "access', allow it, then send 'photo' again."
+        try { beforePhoto?.invoke() } catch (e: Exception) { }
+        val jpeg = try {
+            CameraCapture.capture(context, front)
+        } catch (e: SecurityException) {
+            return "📷 Camera permission was denied. Grant it in " +
+                "CybermanWatch Step 3 — Permissions, then try again."
+        } catch (e: Exception) {
+            return "📷 Photo failed (${e.message ?: e.javaClass.simpleName}). " +
+                "Is another app using the camera?"
+        }
+        val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+            .format(java.util.Date())
+        val caption = "📷 Phone camera (${if (front) "front" else "back"}) — $time"
+        val sink = photoSink
+        return if (sink != null && sink(jpeg, caption)) "📷 Photo sent."
+        else "📷 Took the photo but sending it to Telegram failed. Try 'photo' again."
+    }
+
+    private fun battery(): String {
+        val phone = PhoneBattery.read(context)
+        val prefs = Prefs(context)
+        val macText = if (prefs.isMacConfigured())
+            MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+                .macBatteryText()
+        else null
+        return BatteryLogic.format(
+            phone.levelPct, phone.charging, macText, prefs.isMacConfigured())
+    }
+
     private fun status(): String {
         val controller = activeController()
         val nowPlaying = controller?.metadata
@@ -311,6 +366,15 @@ class CommandHandler(private val context: Context) {
             append("✅ CybermanWatch is running.\n")
             BridgeService.lastPollError?.let { append("Telegram: ").append(it).append("\n") }
             append("Notification access: ").append(if (listenerOk) "on" else "OFF").append("\n")
+            val batt = PhoneBattery.read(context)
+            append("Phone battery: ").append(
+                batt.levelPct?.let { "$it%" + if (batt.charging) " (charging)" else "" }
+                    ?: "unknown"
+            ).append("\n")
+            append("Camera: ").append(
+                if (CameraCapture.hasPermission(context)) "granted (send 'photo')"
+                else "not granted (Step 3 in the app)"
+            ).append("\n")
             append("Flashlight: ").append(if (torchOn) "on" else "off").append("\n")
             val prefs = Prefs(context)
             append("AiDot lights: ").append(
@@ -355,6 +419,11 @@ lights movie/sunrise/party/night/focus — scenes
 lights off in 30 — timer (lights timer cancel)
 mac status/lock/sleep/wake/screenshot
 mac say <text> / mac open <app or url>
+mac clipboard — read Mac clipboard
+mac clip <text> — set Mac clipboard
+clip <text> — set phone clipboard
+photo / photo front — phone camera to watch
+battery — phone + Mac battery
 spark <message> — ask Spark from your wrist
 status
 help"""

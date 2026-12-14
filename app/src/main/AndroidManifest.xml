@@ -4,6 +4,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android 14: a foreground service may only use the camera
+         (while-in-use access) if it declares the camera FGS type;
+         dataSync alone gets ERROR_CAMERA_DEVICE (4) from the
+         background. The type is only claimed at runtime once the
+         CAMERA runtime permission is granted (see BridgeService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
@@ -12,6 +18,11 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- Camera: only for the explicit paired-chat 'photo' command (v1.6).
+         Runtime permission is requested in-app (Step 3); nothing captures
+         without both the grant and a command from the paired chat. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <!-- Lets the app list launchable apps for the per-app filter screen. -->
@@ -65,7 +76,7 @@
         <service
             android:name=".BridgeService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|camera" />
 
         <receiver
             android:name=".BootReceiver"

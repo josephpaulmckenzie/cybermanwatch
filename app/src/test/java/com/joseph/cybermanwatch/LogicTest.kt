@@ -174,7 +174,7 @@ class LogicTest {
         assertEquals(MenuChoice.Action(MenuScreen.LIGHTS, "lights movie"), Menu.resolveNumber(MenuScreen.LIGHTS, 12))
         assertEquals(MenuChoice.Action(MenuScreen.MAC, "mac screenshot"), Menu.resolveNumber(MenuScreen.MAC, 5))
         // Out of range.
-        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MAIN, 7))
+        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MAIN, 9))
         assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.LIGHTS, 18))
         assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MUSIC, 99))
         assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.PHONE, -1))
