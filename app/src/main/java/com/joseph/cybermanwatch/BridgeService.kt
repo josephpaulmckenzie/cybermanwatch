@@ -225,11 +225,16 @@ class BridgeService : Service() {
 
         val rawText = update.text ?: return
         val trimmed = rawText.trim()
-        val word = trimmed.removePrefix("/").substringBefore('@').lowercase()
+        // Dictation-tolerant (v1.4.1): "Menu." / "Lights." / "12." all work.
+        val word = DictationText.headWord(
+            trimmed.substringBefore(' ').substringBefore('\n')
+                .removePrefix("/").substringBefore('@')
+        )
 
         // Bare number: only meaningful while a menu is active.
-        val number = trimmed.toIntOrNull()
-        if (number != null && trimmed.all { it.isDigit() }) {
+        val numberText = DictationText.structuredArg(trimmed)
+        val number = numberText.toIntOrNull()
+        if (number != null && numberText.all { it.isDigit() }) {
             handleNumber(api, prefs, number)
             return
         }

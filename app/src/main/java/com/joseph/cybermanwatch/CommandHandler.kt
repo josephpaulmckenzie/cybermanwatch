@@ -276,7 +276,7 @@ class CommandHandler(private val context: Context) {
         }
     }
 
-    // --- Spark relay (ntfy.sh pipe) ---
+    // --- Spark relay (ntfy.envs.net pipe) ---
 
     private fun spark(arg: String): String {
         val text = arg.trim()
@@ -298,7 +298,7 @@ class CommandHandler(private val context: Context) {
         return if (RelayClient(topic).sendToSpark(text))
             "✨ Sent to Spark — the reply will buzz here (can take a minute)."
         else
-            "✨ Couldn't reach the relay (ntfy.sh). Check the phone's " +
+            "✨ Couldn't reach the relay (ntfy.envs.net). Check the phone's " +
                 "internet and try again."
     }
 

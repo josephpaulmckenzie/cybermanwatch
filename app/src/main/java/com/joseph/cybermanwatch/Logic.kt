@@ -10,6 +10,42 @@ enum class Command {
 
 data class ParsedCommand(val command: Command, val argument: String = "")
 
+/**
+ * Dictation tolerance (v1.4.1): watch dictation inserts punctuation and
+ * capitalization the typed commands never had — "Lights, movie.",
+ * "Pause!", "Menu." Structured words (command heads, lights/mac
+ * subcommands) get punctuation stripped; free-text payloads
+ * (spark/reply/mac say/mac open) keep their internal punctuation verbatim.
+ */
+object DictationText {
+    private val HEAD_PUNCT = charArrayOf(',', '.', '!', '?', ';', ':', '"', '(', ')', '[', ']')
+
+    /** "Lights," / "light's" / "MENU." -> "lights" / "lights" / "menu". */
+    fun headWord(raw: String): String {
+        var h = raw.trim().lowercase().replace('’', '\'')
+        h = h.trim(*HEAD_PUNCT)
+        if (h.endsWith("'s")) h = h.dropLast(2)
+        h = h.replace("'", "")
+        return h.trim(*HEAD_PUNCT)
+    }
+
+    /**
+     * Normalize a structured argument: "movie." -> "movie",
+     * "off, in 30." -> "off in 30", "red!" -> "red".
+     * Keeps '#hex', '50%' and '3000k' intact.
+     */
+    fun structuredArg(raw: String): String =
+        raw.lowercase().replace('’', '\'')
+            .replace(Regex("""[,.;!?]+"""), " ")
+            .replace("'", "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    /** Strip only the punctuation dictation glued to the previous word: ", hello!" -> "hello!" */
+    fun freeText(raw: String): String =
+        raw.trim().trimStart(',', '.', ';', ':', '!', '?').trim()
+}
+
 object CommandParser {
     fun parse(raw: String): ParsedCommand {
         val text = raw.trim()
@@ -17,7 +53,7 @@ object CommandParser {
         // Strip leading slash and optional @botname suffix: "/pause@MyBot" -> "pause"
         var head = text.substringBefore(' ').substringBefore('\n')
         val rest = text.removePrefix(head).trim()
-        head = head.removePrefix("/").substringBefore('@').lowercase()
+        head = DictationText.headWord(head.removePrefix("/").substringBefore('@'))
         return when (head) {
             "pause" -> ParsedCommand(Command.PAUSE)
             "play", "resume" -> ParsedCommand(Command.PLAY)
@@ -28,11 +64,11 @@ object CommandParser {
             "vol-", "volume-", "quieter", "voldown" -> ParsedCommand(Command.VOL_DOWN)
             "ring", "find", "findphone" -> ParsedCommand(Command.RING)
             "stop" -> ParsedCommand(Command.STOP)
-            "flashlight", "torch" -> when (rest.lowercase()) {
+            "flashlight", "torch" -> when (DictationText.structuredArg(rest)) {
                 "off" -> ParsedCommand(Command.FLASHLIGHT_OFF)
                 else -> ParsedCommand(Command.FLASHLIGHT_ON)
             }
-            "dnd" -> when (rest.lowercase()) {
+            "dnd" -> when (DictationText.structuredArg(rest)) {
                 "off" -> ParsedCommand(Command.DND_OFF)
                 else -> ParsedCommand(Command.DND_ON)
             }
@@ -41,16 +77,26 @@ object CommandParser {
             "menu", "gui", "buttons", "panel" -> ParsedCommand(Command.MENU)
             "help", "start" -> ParsedCommand(Command.HELP)
             "status", "ping" -> ParsedCommand(Command.STATUS)
-            "reply", "r" -> ParsedCommand(Command.REPLY, rest)
-            "lights", "light", "bulb", "bulbs" -> ParsedCommand(Command.LIGHTS, rest)
-            "mac" -> ParsedCommand(Command.MAC, rest)
-            "spark" -> ParsedCommand(Command.SPARK, rest)
-            "ask" -> ParsedCommand(
-                Command.SPARK,
-                rest.removePrefix("spark ").removePrefix("Spark ").trim()
-            )
+            // Free text: keep the message's own punctuation verbatim.
+            "reply", "r" -> ParsedCommand(Command.REPLY, DictationText.freeText(rest))
+            // Structured: normalize so "Lights, movie." -> LIGHTS "movie".
+            "lights", "light", "bulb", "bulbs" ->
+                ParsedCommand(Command.LIGHTS, DictationText.structuredArg(rest))
+            // Mac: verb normalized in MacControl.parse; say/open payload verbatim.
+            "mac" -> ParsedCommand(Command.MAC, DictationText.freeText(rest))
+            "spark" -> ParsedCommand(Command.SPARK, DictationText.freeText(rest))
+            "ask" -> ParsedCommand(Command.SPARK, askSparkMessage(rest))
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
+    }
+
+    /** "spark, what's up?" / "Spark what's up?" -> "what's up?" (message verbatim). */
+    private fun askSparkMessage(rest: String): String {
+        val r = DictationText.freeText(rest)
+        val first = r.substringBefore(' ').substringBefore('\n')
+        return if (DictationText.headWord(first) == "spark") {
+            DictationText.freeText(r.removePrefix(first))
+        } else r
     }
 }
 

@@ -5,7 +5,7 @@ import java.net.URL
 import java.security.SecureRandom
 
 /**
- * Spark relay over ntfy.sh, used as a dumb pipe between the watch/phone and
+ * Spark relay over ntfy.envs.net, used as a dumb pipe between the watch/phone and
  * Spark.
  *
  * Channels: for a secret relay topic `cw-<32 lowercase hex>`, outbound
@@ -13,7 +13,7 @@ import java.security.SecureRandom
  * polled from `<topic>-down`. Each ntfy message body is a JSON string:
  * `{"id":"...","text":"...","ts":<epoch ms>}`.
  *
- * Security: ntfy.sh is a public service and the topic is the ONLY secret.
+ * Security: ntfy.envs.net is a public service and the topic is the ONLY secret.
  * Anyone who learns the topic can read replies and post fake messages, so
  * the topic (and message text) must never be logged, shared, or put in URLs
  * sent anywhere else. This file deliberately does no logging at all.
@@ -143,8 +143,17 @@ class RelayDeduper(private val maxIds: Int = 200) {
  */
 class RelayClient(
     private val topic: String,
-    private val baseUrl: String = "https://ntfy.sh",
+    private val baseUrl: String = DEFAULT_BASE_URL,
 ) {
+    companion object {
+        /**
+         * Public ntfy instance both sides can reach. (ntfy.sh itself is
+         * unreachable from Spark's environment, which silently broke
+         * replies in 1.4.0/1.4.1; the topic/channels are unchanged, so
+         * an existing relay topic keeps working with no re-setup.)
+         */
+        const val DEFAULT_BASE_URL = "https://ntfy.envs.net"
+    }
     private val base: String = baseUrl.trimEnd('/')
 
     /** POST [text] to the up channel. True on any 2xx response. */

@@ -78,27 +78,31 @@ object MacCommandParser {
         val trimmed = arg.trim()
         if (trimmed.isEmpty()) return MacAction.Status
         val splitAt = trimmed.indexOfFirst { it.isWhitespace() }
-        val verb = (if (splitAt < 0) trimmed else trimmed.substring(0, splitAt))
-            .lowercase(Locale.US)
-        val rest = if (splitAt < 0) "" else trimmed.substring(splitAt).trim()
+        // Dictation-tolerant verb: "status." / "lock!" / "say," -> status/lock/say.
+        // The say/open payload keeps its own punctuation verbatim.
+        val verb = DictationText.headWord(
+            if (splitAt < 0) trimmed else trimmed.substring(0, splitAt)
+        )
+        val rest = if (splitAt < 0) "" else DictationText.freeText(trimmed.substring(splitAt))
+        val structuredRest = DictationText.structuredArg(rest)
         return when (verb) {
             "status" ->
-                if (rest.isEmpty()) MacAction.Status
+                if (structuredRest.isEmpty()) MacAction.Status
                 else MacAction.Invalid(USAGE)
             "lock" ->
-                if (rest.isEmpty()) MacAction.Lock
+                if (structuredRest.isEmpty()) MacAction.Lock
                 else MacAction.Invalid(USAGE)
             "sleep" ->
-                if (rest.isEmpty()) MacAction.Sleep
+                if (structuredRest.isEmpty()) MacAction.Sleep
                 else MacAction.Invalid(USAGE)
             "wake" ->
-                if (rest.isEmpty()) MacAction.Wake
+                if (structuredRest.isEmpty()) MacAction.Wake
                 else MacAction.Invalid(USAGE)
             "screenshot", "screen", "shot" ->
-                if (rest.isEmpty()) MacAction.Screenshot
+                if (structuredRest.isEmpty()) MacAction.Screenshot
                 else MacAction.Invalid(USAGE)
             "help" ->
-                if (rest.isEmpty()) MacAction.Help
+                if (structuredRest.isEmpty()) MacAction.Help
                 else MacAction.Invalid(USAGE)
             "say" ->
                 if (rest.isEmpty())

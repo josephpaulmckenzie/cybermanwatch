@@ -27,7 +27,8 @@ object LightScenes {
     /** Canonical scene names, in menu order. "bright" is an alias of "focus", not listed. */
     val NAMES: List<String> = listOf("movie", "sunrise", "party", "night", "focus")
 
-    private fun canonical(name: String): String? = when (val n = name.trim().lowercase()) {
+    private fun canonical(name: String): String? =
+        when (val n = DictationText.structuredArg(name)) {
         "bright" -> "focus"
         in NAMES -> n
         else -> null
@@ -129,7 +130,7 @@ object LightTimerParser {
      * Case-insensitive, trimmed.
      */
     fun parse(arg: String): LightTimerRequest? {
-        val match = TIMER_REGEX.matchEntire(arg.trim().lowercase()) ?: return null
+        val match = TIMER_REGEX.matchEntire(DictationText.structuredArg(arg)) ?: return null
         val action = match.groupValues[1]
         val hoursPart = match.groupValues[2]
         val minutesAfterHours = match.groupValues[3]
@@ -154,7 +155,7 @@ object LightTimerParser {
 
     /** True for "timer cancel", "timer off", "cancel timer". Case-insensitive, trimmed. */
     fun isCancel(arg: String): Boolean =
-        arg.trim().lowercase().replace(Regex("""\s+"""), " ") in
+        DictationText.structuredArg(arg) in
             setOf("timer cancel", "timer off", "cancel timer")
 
     /** "30 min", "1 h", "1 h 30 min". Sub-minute delays are shown in seconds. */

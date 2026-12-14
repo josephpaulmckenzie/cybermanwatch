@@ -29,6 +29,13 @@ class SparkRelayTest {
     // Fake topic only; never a real relay secret.
     private val topic = "cw-0123456789abcdef0123456789abcdef"
 
+    @Test
+    fun defaultRelayServerIsEnvsNet() {
+        // Pinned: ntfy.sh is unreachable from Spark's side, so the app
+        // must default to the public instance both sides can reach.
+        assertEquals("https://ntfy.envs.net", RelayClient.DEFAULT_BASE_URL)
+    }
+
     // ------------------------------------------------------------- topic
 
     @Test

@@ -23,7 +23,7 @@ sed 's|<manifest |<manifest package="com.joseph.cybermanwatch" |' \
   -I "$ANDROID_JAR" \
   --manifest "$OUT/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 7 --version-name 1.4.0
+  --version-code 9 --version-name 1.4.2
 
 # 2. Compile Kotlin sources
 find app/src/main/java -name '*.kt' > "$OUT/sources.txt"

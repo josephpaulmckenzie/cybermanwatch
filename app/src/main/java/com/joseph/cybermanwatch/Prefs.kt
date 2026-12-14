@@ -135,7 +135,7 @@ class Prefs(context: Context) {
 
     fun isMacConfigured(): Boolean = macHost.isNotBlank() && macToken.isNotBlank()
 
-    // --- Spark relay (ntfy.sh pipe; topic is the only secret) ---
+    // --- Spark relay (ntfy.envs.net pipe; topic is the only secret) ---
 
     /** Relay topic, encrypted at rest: knowing it lets anyone read/post. */
     var relayTopic: String

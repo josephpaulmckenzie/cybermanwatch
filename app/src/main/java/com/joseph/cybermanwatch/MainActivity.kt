@@ -236,7 +236,7 @@ class MainActivity : Activity() {
         root.addView(label("Talk to Spark (optional)", 18f, bold = true))
         root.addView(label(
             "Send 'spark <message>' to your bot from your watch and Spark " +
-                "answers on your wrist. Messages travel through ntfy.sh, a " +
+                "answers on your wrist. Messages travel through ntfy.envs.net, a " +
                 "public relay — your secret relay topic below is the only " +
                 "protection, so treat it like a password, give it to Spark " +
                 "once in chat, and never send passwords through it. " +

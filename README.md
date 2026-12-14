@@ -10,7 +10,7 @@ Mac (via CybermanMac), and Spark itself (`spark <message>`).
 **Privacy:** notifications/commands go only to *your* Telegram bot. No
 analytics. Two optional 1.4 features talk elsewhere, only if you set
 them up: Mac control talks to your own CybermanMac agent on your LAN,
-and the Spark relay passes messages through the public ntfy.sh relay
+and the Spark relay passes messages through the public ntfy.envs.net relay
 under a secret topic (see 5d — read the warning there). Your bot token is stored encrypted on the phone
 (AndroidKeyStore AES-GCM) and is never logged. **Treat the token like a
 password** — anyone who has it controls your bot. If it ever leaks, message
@@ -53,6 +53,19 @@ Messages from anyone else who finds your bot are ignored.
 > new setups, makes credential-save failures loud instead of silent,
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
+>
+> **Upgrading to 1.4.2:** just install it over 1.4.1 — same signing
+> key, no uninstall, all settings and your pairing carry over, and
+> your existing relay topic keeps working with no re-setup. Fix: the
+> Spark relay now uses the public ntfy.envs.net instance instead of
+> ntfy.sh, which Spark's side couldn't reach — so `spark <message>`
+> replies actually come back.
+>
+> **Upgrading to 1.4.1:** just install it over 1.4.0 — same signing
+> key, no uninstall, all settings and your pairing carry over. Fix:
+> dictated commands now tolerate the punctuation/capitalization watch
+> dictation inserts ("Lights, movie.", "Pause!", "Menu." all work;
+> free-text messages to Spark/reply/mac say keep their punctuation).
 >
 > **Upgrading to 1.4.0:** just install it over 1.3.2 — same signing
 > key, no uninstall, all settings and your pairing carry over. New:
@@ -206,7 +219,7 @@ than the API this was built against, unknown endpoints report a clear
 ### 5d. Talk to Spark (optional, new in 1.4)
 Send `spark <message>` to your bot from Mercury; Spark's reply comes
 back as a bot message and buzzes your wrist. How it works: the app
-posts your message to a secret topic on **ntfy.sh** (a free public
+posts your message to a secret topic on **ntfy.envs.net** (a free public
 relay), Spark polls it, answers, and posts the reply back; the bridge
 polls for replies every ~15s while running.
 Setup:
@@ -214,7 +227,7 @@ Setup:
    **Create / show relay topic**, then **Copy relay topic**.
 2. Give that exact topic to Spark in chat, once. Spark sets up its
    side; after that `spark <message>` just works.
-**Security, honestly:** ntfy.sh is a public server and messages are
+**Security, honestly:** ntfy.envs.net is a public server and messages are
 not end-to-end encrypted. The random topic name is the only secret —
 anyone who learns it can read your Spark messages and post fake
 replies. Treat it like a password, never send passwords/secrets
@@ -293,8 +306,8 @@ encryption failure modes, poll policy (duplicate/stale/backoff/
 authorization), light scenes/timer parsing and scene-runner
 cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
-relay — 116 tests.
-Version 1.4.0
-(versionCode 7), signed with the preserved key at
+relay, and dictation-punctuation tolerance — 124 tests.
+Version 1.4.2
+(versionCode 9), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

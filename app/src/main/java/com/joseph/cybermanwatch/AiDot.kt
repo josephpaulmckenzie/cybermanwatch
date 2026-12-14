@@ -210,7 +210,8 @@ object LightCommandParser {
         "lights status"
 
     fun parse(arg: String): LightIntent {
-        val a = arg.trim().lowercase().removeSuffix("%").trim()
+        // Dictation-tolerant: "red." / "off!" / "50%." all parse.
+        val a = DictationText.structuredArg(arg).removeSuffix("%").trim()
         if (a.isEmpty() || a == "status") return LightIntent.Status
         return when (a) {
             "on" -> LightIntent.On
@@ -933,7 +934,8 @@ class AiDotController(private val context: Context) {
     )
 
     fun execute(arg: String): String {
-        val a = arg.trim().lowercase()
+        // Dictation-tolerant (v1.4.1): "movie." / "off in 30." / "red!".
+        val a = DictationText.structuredArg(arg)
         // Scenes + timers (v1.4) intercept before the plain parser.
         if (LightTimerParser.isCancel(a)) {
             return if (LightScheduler.cancelTimer(context))
