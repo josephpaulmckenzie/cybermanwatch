@@ -54,6 +54,15 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.5.1:** just install it over 1.5.0 — same signing
+> key, no uninstall, all settings and your pairing carry over. Fix:
+> Mac control could never connect in 1.4.0–1.5.0 ("Mac request …
+> failed") because Android blocks plain-HTTP traffic by default and
+> the CybermanMac agent speaks plain HTTP on your LAN; 1.5.1 permits
+> cleartext for that LAN connection (Telegram, AiDot and the Spark
+> relay remain HTTPS-only). No Mac re-setup needed — the address and
+> token you already entered will just start working.
+>
 > **Upgrading to 1.5.0:** just install it over 1.4.2 — same signing
 > key, no uninstall, all settings and your pairing carry over. New
 > look only: dark Cyberman-inspired theme (charcoal-navy, silver,
@@ -314,8 +323,9 @@ encryption failure modes, poll policy (duplicate/stale/backoff/
 authorization), light scenes/timer parsing and scene-runner
 cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
-relay, and dictation-punctuation tolerance — 124 tests.
-Version 1.5.0
-(versionCode 10), signed with the preserved key at
+relay, dictation-punctuation tolerance, and the cleartext-manifest
+regression guard for Mac control — 127 tests.
+Version 1.5.1
+(versionCode 11), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

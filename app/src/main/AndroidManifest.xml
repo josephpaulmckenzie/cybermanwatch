@@ -22,8 +22,21 @@
         </intent>
     </queries>
 
+    <!-- usesCleartextTraffic: REQUIRED for Mac control. The CybermanMac
+         agent speaks plain HTTP on the home LAN at a user-entered
+         IP/hostname, and Android blocks cleartext by default at
+         targetSdk 28+; a network-security-config cannot wildcard an
+         arbitrary dynamic host. This flag only *permits* cleartext —
+         it downgrades nothing: Telegram, AiDot and the Spark relay
+         are hardcoded https:// (AiDot even casts to
+         HttpsURLConnection), MacControl disables redirects, and the
+         only http:// URL constructed anywhere in the app is
+         MacControl's LAN agent URL. A unit test pins that invariant.
+         Do not remove this or Mac control breaks with "Mac request
+         ... failed" (the 1.4.0-1.5.0 bug). -->
     <application
         android:label="CybermanWatch"
+        android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"

@@ -183,6 +183,26 @@ object MacHttp {
         return h to port
     }
 
+    /**
+     * Watch-sized text for a transport-level IOException (no HTTP reply
+     * at all). A cleartext-blocked request gets its own wording: that
+     * was the 1.4.0–1.5.0 bug (manifest missing
+     * usesCleartextTraffic), and if it ever regresses the message
+     * should say so instead of blaming the network. Other failures
+     * hint at the usual LAN culprits, firewall included.
+     */
+    fun requestFailureMessage(where: String, e: IOException): String {
+        val detail = e.message?.takeIf { it.isNotBlank() }
+        if (detail != null && detail.contains("cleartext", ignoreCase = true))
+            return "🖥️ Mac request to $where was blocked by Android's " +
+                "cleartext-HTTP policy — that's an app bug, not your " +
+                "Mac. Update CybermanWatch. ($detail)"
+        return "🖥️ Mac request to $where failed " +
+            "(${e.javaClass.simpleName}" +
+            (detail?.let { ": ${it.take(120)}" } ?: "") +
+            "). Same Wi-Fi? Agent running? Mac firewall allowing it?"
+    }
+
     /** Server {"error":"..."} text from a response body, if present. */
     internal fun serverError(body: String): String? {
         val trimmed = body.trim()
@@ -399,12 +419,7 @@ class MacClient(private val host: String,
             if (action is MacCommandParser.MacAction.Sleep) sleepUnconfirmed()
             else unreachable(null)
         } catch (e: IOException) {
-            MacResult.Text(
-                "🖥️ Mac request to ${where()} failed " +
-                    "(${e.javaClass.simpleName}" +
-                    (e.message?.takeIf { it.isNotBlank() }
-                        ?.let { ": ${it.take(120)}" } ?: "") +
-                    "). Same Wi-Fi? Agent running?")
+            MacResult.Text(MacHttp.requestFailureMessage(where(), e))
         } catch (e: Exception) {
             MacResult.Text(
                 "🖥️ Mac command failed (${e.javaClass.simpleName}). " +

@@ -8,6 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
 import java.io.BufferedInputStream
+import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -561,5 +563,84 @@ class MacControlTest {
         val noToken = textOf(MacClient("127.0.0.1", 8765, " ")
             .execute(Action.Lock))
         assertTrue(noToken, noToken.contains("pairing token"))
+    }
+
+    // ------------------------------------------- cleartext regression
+    // 1.4.0-1.5.0 shipped Mac control that could never connect: the
+    // agent is plain HTTP on the LAN, targetSdk is 34, and the
+    // manifest had no usesCleartextTraffic, so Android blocked every
+    // request before it left the phone. These tests pin the fix and
+    // the invariant that makes the global flag safe: MacControl's LAN
+    // URL is the only http:// URL the app constructs; everything else
+    // is hardcoded https://.
+
+    /** Locate a project file from wherever the test JVM was launched. */
+    private fun projectFile(vararg relPaths: String): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".")
+            .absoluteFile
+        repeat(5) {
+            for (rel in relPaths) {
+                val f = File(dir, rel)
+                if (f.isFile) return f
+            }
+            dir = dir?.parentFile
+        }
+        throw AssertionError(
+            "could not locate ${relPaths.joinToString()} from " +
+                System.getProperty("user.dir"))
+    }
+
+    @Test fun manifestPermitsCleartextForLanMacAgent() {
+        val manifest = projectFile(
+            "app/src/main/AndroidManifest.xml",
+            "src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "AndroidManifest must set usesCleartextTraffic=\"true\" " +
+                "or Mac control cannot reach the plain-HTTP LAN agent",
+            manifest.contains("android:usesCleartextTraffic=\"true\""))
+    }
+
+    @Test fun onlyMacControlConstructsHttpUrls() {
+        val manifest = projectFile(
+            "app/src/main/AndroidManifest.xml",
+            "src/main/AndroidManifest.xml")
+        val javaRoot = File(manifest.parentFile,
+            "java/com/joseph/cybermanwatch")
+        val sources = javaRoot.listFiles { f -> f.extension == "kt" }
+            ?.toList().orEmpty()
+        assertTrue("expected Kotlin sources in $javaRoot",
+            sources.size >= 10)
+        for (src in sources) {
+            if (src.name == "MacControl.kt") continue
+            // Strip comments so doc mentions of http:// don't count;
+            // only string literals that build a URL matter. The
+            // "mac open" http:// check lives in MacControl itself.
+            // Block comments and whole-line // comments only: a
+            // blanket // strip would also eat the // inside a real
+            // "http://..." literal and hide exactly what we check for.
+            val code = src.readText()
+                .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
+                .lines()
+                .filterNot { it.trimStart().startsWith("//") }
+                .joinToString("\n")
+            assertFalse(
+                "${src.name} constructs an http:// URL; cleartext " +
+                    "must stay confined to MacControl's LAN agent",
+                code.contains("\"http://"))
+        }
+    }
+
+    @Test fun requestFailureMessageHints() {
+        val cleartext = MacHttp.requestFailureMessage(
+            "192.168.1.5:8765",
+            IOException("Cleartext HTTP traffic to 192.168.1.5 not permitted"))
+        assertTrue(cleartext, cleartext.contains("cleartext"))
+        assertTrue(cleartext, cleartext.contains("Update CybermanWatch"))
+
+        val generic = MacHttp.requestFailureMessage(
+            "192.168.1.5:8765", IOException("Connection reset"))
+        assertTrue(generic, generic.contains("failed"))
+        assertTrue(generic, generic.contains("firewall"))
+        assertTrue(generic, generic.contains("192.168.1.5:8765"))
     }
 }
