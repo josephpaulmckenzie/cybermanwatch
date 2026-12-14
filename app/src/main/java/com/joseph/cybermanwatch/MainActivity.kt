@@ -5,12 +5,19 @@ import android.app.Activity
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
@@ -21,6 +28,14 @@ import android.widget.TextView
 import android.widget.Toast
 import kotlin.concurrent.thread
 
+/**
+ * Settings / setup screen.
+ *
+ * v1.5.0: visual redesign only — dark Cyberman-inspired theme (deep
+ * charcoal-navy, silver, teal-cyan glow accent), header with live status
+ * pills, and section cards. Every control, handler, label meaning and
+ * flow is unchanged from v1.4.2; only how it looks changed.
+ */
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
@@ -38,8 +53,190 @@ class MainActivity : Activity() {
     private lateinit var macTokenField: EditText
     private lateinit var macStatusLabel: TextView
     private lateinit var relayTopicLabel: TextView
+    private lateinit var bridgePill: TextView
+    private lateinit var accessPill: TextView
     private val pairing = PairingManager()
     @Volatile private var pairingActive = false
+
+    // ---- Palette -------------------------------------------------------
+    private val bg = Color.parseColor("#0B0F14")
+    private val cardBg = Color.parseColor("#151D26")
+    private val cardBorder = Color.parseColor("#26313D")
+    private val insetBg = Color.parseColor("#0E151D")
+    private val textMain = Color.parseColor("#E8EEF2")
+    private val textMuted = Color.parseColor("#9FB0BE")
+    private val textHint = Color.parseColor("#6E8091")
+    private val accent = Color.parseColor("#2CE8D5")
+    private val onAccent = Color.parseColor("#04211C")
+    private val silver = Color.parseColor("#C7D2DC")
+    private val okColor = Color.parseColor("#3DDC97")
+    private val warnColor = Color.parseColor("#FFB454")
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun rounded(fill: Int, radiusDp: Int, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fill)
+            if (strokeColor != null) setStroke(dp(1), strokeColor)
+        }
+
+    private fun bodyText(text: String, size: Float = 14.5f, color: Int = textMuted) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+    /** Inset info block (status readouts, pairing code, relay topic). */
+    private fun infoBlock(text: String, mono: Boolean = false, size: Float = 14f) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(silver)
+            if (mono) typeface = Typeface.MONOSPACE
+            setLineSpacing(dp(3).toFloat(), 1f)
+            background = rounded(insetBg, 12, cardBorder)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+
+    private fun primaryButton(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 15.5f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(onAccent)
+        background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#66FFFFFF")),
+            rounded(accent, 14), null
+        )
+        minHeight = dp(52)
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) }
+    }
+
+    private fun secondaryButton(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 15f
+        setTextColor(silver)
+        background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#332CE8D5")),
+            rounded(Color.parseColor("#1B2632"), 14, cardBorder), null
+        )
+        minHeight = dp(50)
+        stateListAnimator = null
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) }
+    }
+
+    private fun input(hintText: String, type: Int, initial: String? = null) =
+        EditText(this).apply {
+            hint = hintText
+            inputType = type
+            if (initial != null) setText(initial)
+            textSize = 15.5f
+            setTextColor(textMain)
+            setHintTextColor(textHint)
+            background = rounded(insetBg, 12, cardBorder)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            minHeight = dp(52)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+
+    private fun styleCheck(check: CheckBox): CheckBox = check.apply {
+        setTextColor(textMain)
+        textSize = 15f
+        buttonTintList = ColorStateList.valueOf(accent)
+        minHeight = dp(48)
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    /** Section card: glyph + title + subtitle, then the section's controls. */
+    private fun card(
+        glyph: String,
+        title: String,
+        subtitle: String,
+        content: LinearLayout.() -> Unit
+    ): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(cardBg, 18, cardBorder)
+            setPadding(dp(18), dp(16), dp(18), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = glyph
+            textSize = 17f
+            setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(10) }
+        })
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(TextView(this).apply {
+            text = title
+            textSize = 17.5f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(textMain)
+        })
+        titles.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 13f
+            setTextColor(textMuted)
+        })
+        header.addView(titles)
+        card.addView(header)
+        card.addView(View(this).apply {
+            setBackgroundColor(cardBorder)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+            ).apply { topMargin = dp(12); bottomMargin = dp(12) }
+        })
+        card.content()
+        return card
+    }
+
+    private fun pill(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(silver)
+        background = rounded(Color.parseColor("#1B2632"), 999, cardBorder)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = dp(8) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,6 +246,8 @@ class MainActivity : Activity() {
             android.view.WindowManager.LayoutParams.FLAG_SECURE,
             android.view.WindowManager.LayoutParams.FLAG_SECURE
         )
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
         prefs = Prefs(this)
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -60,200 +259,264 @@ class MainActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
+            setBackgroundColor(bg)
+            setPadding(dp(18), dp(22), dp(18), dp(28))
         }
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(bg)
+            addView(root)
+        }
         setContentView(scroll)
 
-        fun label(text: String, size: Float = 16f, bold: Boolean = false) =
-            TextView(this).apply {
-                this.text = text
-                textSize = size
-                if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setPadding(0, 24, 0, 8)
-            }
-
-        fun button(text: String, onClick: () -> Unit) = Button(this).apply {
-            this.text = text
-            setOnClickListener { onClick() }
+        // ---- Header ----------------------------------------------------
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            ""
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "◉"
+                textSize = 26f
+                setTextColor(accent)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(10) }
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "CybermanWatch"
+                    textSize = 26f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(textMain)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "v$version · watch bridge"
+                    textSize = 13.5f
+                    setTextColor(textMuted)
+                })
+            })
+        })
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        root.addView(label("⌚ CybermanWatch", 24f, bold = true))
-        root.addView(label(
+            ).apply { topMargin = dp(14); bottomMargin = dp(14) }
+            bridgePill = pill("● Bridge …")
+            accessPill = pill("● Notifications …")
+            addView(bridgePill)
+            addView(accessPill)
+        })
+        root.addView(bodyText(
             "Forwards your phone notifications to your own private Telegram bot " +
                 "(read them on your Apple Watch with Mercury), and lets you " +
                 "control music etc. by messaging the bot. Everything goes only " +
                 "to your bot — no other servers, no analytics."
         ))
 
-        root.addView(label("Step 1 — Create your bot", 18f, bold = true))
-        root.addView(label(
-            "In Telegram, message @BotFather, send /newbot, pick a name and a " +
-                "username ending in 'bot'. BotFather replies with a token. " +
-                "Treat that token like a password — anyone with it controls your bot."
-        ))
-        tokenField = EditText(this).apply {
-            hint = "Bot token (from BotFather)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.botToken)
-        }
-        root.addView(tokenField)
-
-        root.addView(label("Step 2 — Pair your chat (secure)", 18f, bold = true))
-        root.addView(label(
-            "Tap Pair below. The app shows a one-time code — send that exact " +
-                "code to your bot in Telegram within 5 minutes. Only the chat " +
-                "that sends the code gets paired, so nobody else who messages " +
-                "your bot can take it over. Already paired? You don't need to " +
-                "pair again after updating."
-        ))
-        chatIdField = EditText(this).apply {
-            hint = "Paired chat ID (set by pairing)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-            isEnabled = false
-            if (prefs.chatId != 0L) setText(prefs.chatId.toString())
-        }
-        root.addView(chatIdField)
-        pairingLabel = label("")
-        root.addView(pairingLabel)
-        root.addView(button("Pair my chat") { startPairing() })
-        root.addView(button("Cancel pairing") { cancelPairing() })
-        root.addView(button("Save settings") { saveSettings() })
-        root.addView(button("Send test message") { sendTest() })
-
-        root.addView(label("Step 3 — Permissions", 18f, bold = true))
-        root.addView(button("Grant notification access") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        // ---- Step 1: bot ----------------------------------------------
+        root.addView(card("⬢", "Step 1 — Create your bot", "Telegram bot token") {
+            addView(bodyText(
+                "In Telegram, message @BotFather, send /newbot, pick a name and a " +
+                    "username ending in 'bot'. BotFather replies with a token. " +
+                    "Treat that token like a password — anyone with it controls your bot."
+            ))
+            tokenField = input(
+                "Bot token (from BotFather)",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                prefs.botToken
+            )
+            addView(tokenField)
         })
-        root.addView(button("Disable battery optimization for this app") {
-            try {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName")
-                    )
-                )
-            } catch (e: Exception) {
-                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+
+        // ---- Step 2: pairing ------------------------------------------
+        root.addView(card("⚿", "Step 2 — Pair your chat (secure)", "One-time code, only your chat") {
+            addView(bodyText(
+                "Tap Pair below. The app shows a one-time code — send that exact " +
+                    "code to your bot in Telegram within 5 minutes. Only the chat " +
+                    "that sends the code gets paired, so nobody else who messages " +
+                    "your bot can take it over. Already paired? You don't need to " +
+                    "pair again after updating."
+            ))
+            chatIdField = input(
+                "Paired chat ID (set by pairing)",
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            ).apply {
+                isEnabled = false
+                setTextColor(textMuted)
+                if (prefs.chatId != 0L) setText(prefs.chatId.toString())
             }
+            addView(chatIdField)
+            pairingLabel = infoBlock("", size = 15f)
+            addView(pairingLabel)
+            addView(primaryButton("Pair my chat") { startPairing() })
+            addView(secondaryButton("Cancel pairing") { cancelPairing() })
+            addView(primaryButton("Save settings") { saveSettings() })
+            addView(secondaryButton("Send test message") { sendTest() })
         })
-        root.addView(button("Grant Do Not Disturb access (optional, for 'dnd' command)") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+
+        // ---- Step 3: permissions --------------------------------------
+        root.addView(card("✓", "Step 3 — Permissions", "Notification access + battery") {
+            addView(secondaryButton("Grant notification access") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+            addView(secondaryButton("Disable battery optimization for this app") {
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (e: Exception) {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            })
+            addView(secondaryButton("Grant Do Not Disturb access (optional, for 'dnd' command)") {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            })
         })
 
-        root.addView(label("Step 4 — Run it", 18f, bold = true))
-        toggleButton = button("") { toggleService() }
-        root.addView(toggleButton)
-        statusLabel = label("")
-        root.addView(statusLabel)
+        // ---- Step 4: run ----------------------------------------------
+        root.addView(card("▶", "Step 4 — Run it", "Bridge on/off + live status") {
+            toggleButton = primaryButton("") { toggleService() }
+            addView(toggleButton)
+            statusLabel = infoBlock("", mono = true, size = 13.5f)
+            addView(statusLabel)
+        })
 
-        root.addView(label("AiDot lights (optional)", 18f, bold = true))
-        root.addView(label(
-            "Control your AiDot bulbs from your watch: send 'lights on', " +
-                "'lights off', 'lights 50', 'lights red', 'lights warm' to " +
-                "your bot. Enter the same email + password as the AiDot app. " +
-                "They are stored encrypted on this phone only and sent only " +
-                "to AiDot to fetch your bulb list; the bulbs themselves are " +
-                "controlled directly over your home Wi-Fi. Phone and bulbs " +
-                "must be on the same Wi-Fi network."
-        ))
-        aidotEmailField = EditText(this).apply {
-            hint = "AiDot email"
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-            setText(prefs.aidotEmail)
-        }
-        root.addView(aidotEmailField)
-        aidotPasswordField = EditText(this).apply {
-            hint = "AiDot password"
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.aidotPassword)
-        }
-        root.addView(aidotPasswordField)
-        root.addView(button("Save AiDot login") { saveAiDotLogin() })
-        root.addView(button("Find my bulbs") { findBulbs() })
-        root.addView(button("Test: lights on") { testLights("on") })
-        root.addView(button("Test: lights off") { testLights("off") })
-        aidotStatusLabel = label(
-            if (prefs.aidotEmail.isNotBlank())
-                "AiDot login saved. Tap 'Find my bulbs' to check it."
-            else "AiDot not set up yet."
-        )
-        root.addView(aidotStatusLabel)
-        root.addView(label(
-            "Bulb selection: leave all unchecked to control every bulb " +
-                "that's reachable (offline/unplugged ones are skipped). " +
-                "Check specific bulbs to control only those."
-        ))
-        aidotBulbList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        root.addView(aidotBulbList)
+        // ---- AiDot lights ---------------------------------------------
+        root.addView(card("◐", "AiDot lights (optional)", "Bulbs from your wrist") {
+            addView(bodyText(
+                "Control your AiDot bulbs from your watch: send 'lights on', " +
+                    "'lights off', 'lights 50', 'lights red', 'lights warm' to " +
+                    "your bot. Enter the same email + password as the AiDot app. " +
+                    "They are stored encrypted on this phone only and sent only " +
+                    "to AiDot to fetch your bulb list; the bulbs themselves are " +
+                    "controlled directly over your home Wi-Fi. Phone and bulbs " +
+                    "must be on the same Wi-Fi network."
+            ))
+            aidotEmailField = input(
+                "AiDot email",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                prefs.aidotEmail
+            )
+            addView(aidotEmailField)
+            aidotPasswordField = input(
+                "AiDot password",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                prefs.aidotPassword
+            )
+            addView(aidotPasswordField)
+            addView(primaryButton("Save AiDot login") { saveAiDotLogin() })
+            addView(secondaryButton("Find my bulbs") { findBulbs() })
+            addView(secondaryButton("Test: lights on") { testLights("on") })
+            addView(secondaryButton("Test: lights off") { testLights("off") })
+            aidotStatusLabel = infoBlock(
+                if (prefs.aidotEmail.isNotBlank())
+                    "AiDot login saved. Tap 'Find my bulbs' to check it."
+                else "AiDot not set up yet."
+            )
+            addView(aidotStatusLabel)
+            addView(bodyText(
+                "Bulb selection: leave all unchecked to control every bulb " +
+                    "that's reachable (offline/unplugged ones are skipped). " +
+                    "Check specific bulbs to control only those."
+            ))
+            aidotBulbList = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            addView(aidotBulbList)
+        })
 
-        root.addView(label("Mac control (optional)", 18f, bold = true))
-        root.addView(label(
-            "Control your Mac from your watch via CybermanMac: send " +
-                "'mac status', 'mac lock', 'mac sleep', 'mac screenshot', " +
-                "'mac say <text>' to your bot. Start the CybermanMac agent " +
-                "on your Mac — it prints the Mac IP, port (8765) and " +
-                "pairing token. Enter them here. LAN only: phone and Mac " +
-                "must be on the same Wi-Fi (or Tailscale); never " +
-                "port-forward the agent. The token is stored encrypted."
-        ))
-        macHostField = EditText(this).apply {
-            hint = "Mac IP / hostname (e.g. 192.168.1.20)"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setText(prefs.macHost)
-        }
-        root.addView(macHostField)
-        macPortField = EditText(this).apply {
-            hint = "Port (8765)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(prefs.macPort.toString())
-        }
-        root.addView(macPortField)
-        macTokenField = EditText(this).apply {
-            hint = "CybermanMac pairing token"
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.macToken)
-        }
-        root.addView(macTokenField)
-        root.addView(button("Save Mac settings") { saveMacSettings() })
-        root.addView(button("Test Mac connection") { testMac() })
-        macStatusLabel = label(
-            if (prefs.isMacConfigured())
-                "Mac settings saved. Tap 'Test Mac connection' to check."
-            else "Mac control not set up yet."
-        )
-        root.addView(macStatusLabel)
+        // ---- Mac control ----------------------------------------------
+        root.addView(card("▣", "Mac control (optional)", "CybermanMac from your wrist") {
+            addView(bodyText(
+                "Control your Mac from your watch via CybermanMac: send " +
+                    "'mac status', 'mac lock', 'mac sleep', 'mac screenshot', " +
+                    "'mac say <text>' to your bot. Start the CybermanMac agent " +
+                    "on your Mac — it prints the Mac IP, port (8765) and " +
+                    "pairing token. Enter them here. LAN only: phone and Mac " +
+                    "must be on the same Wi-Fi (or Tailscale); never " +
+                    "port-forward the agent. The token is stored encrypted."
+            ))
+            macHostField = input(
+                "Mac IP / hostname (e.g. 192.168.1.20)",
+                InputType.TYPE_CLASS_TEXT,
+                prefs.macHost
+            )
+            addView(macHostField)
+            macPortField = input(
+                "Port (8765)",
+                InputType.TYPE_CLASS_NUMBER,
+                prefs.macPort.toString()
+            )
+            addView(macPortField)
+            macTokenField = input(
+                "CybermanMac pairing token",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                prefs.macToken
+            )
+            addView(macTokenField)
+            addView(primaryButton("Save Mac settings") { saveMacSettings() })
+            addView(secondaryButton("Test Mac connection") { testMac() })
+            macStatusLabel = infoBlock(
+                if (prefs.isMacConfigured())
+                    "Mac settings saved. Tap 'Test Mac connection' to check."
+                else "Mac control not set up yet."
+            )
+            addView(macStatusLabel)
+        })
 
-        root.addView(label("Talk to Spark (optional)", 18f, bold = true))
-        root.addView(label(
-            "Send 'spark <message>' to your bot from your watch and Spark " +
-                "answers on your wrist. Messages travel through ntfy.envs.net, a " +
-                "public relay — your secret relay topic below is the only " +
-                "protection, so treat it like a password, give it to Spark " +
-                "once in chat, and never send passwords through it. " +
-                "Regenerate it if it ever leaks (then give Spark the new one)."
-        ))
-        relayTopicLabel = label(relayTopicText())
-        root.addView(relayTopicLabel)
-        root.addView(button("Create / show relay topic") { showRelayTopic() })
-        root.addView(button("Copy relay topic") { copyRelayTopic() })
-        root.addView(button("Regenerate relay topic") { regenerateRelayTopic() })
+        // ---- Talk to Spark --------------------------------------------
+        root.addView(card("✦", "Talk to Spark (optional)", "Ask Spark from your wrist") {
+            addView(bodyText(
+                "Send 'spark <message>' to your bot from your watch and Spark " +
+                    "answers on your wrist. Messages travel through ntfy.envs.net, a " +
+                    "public relay — your secret relay topic below is the only " +
+                    "protection, so treat it like a password, give it to Spark " +
+                    "once in chat, and never send passwords through it. " +
+                    "Regenerate it if it ever leaks (then give Spark the new one)."
+            ))
+            relayTopicLabel = infoBlock(relayTopicText(), mono = true, size = 13.5f)
+            addView(relayTopicLabel)
+            addView(primaryButton("Create / show relay topic") { showRelayTopic() })
+            addView(secondaryButton("Copy relay topic") { copyRelayTopic() })
+            addView(secondaryButton("Regenerate relay topic") { regenerateRelayTopic() })
+        })
 
-        root.addView(label("Per-app filter", 18f, bold = true))
-        root.addView(label(
-            "Checked apps forward notifications to your watch. " +
-                "Telegram itself is always skipped (loop prevention)."
-        ))
-        addAppFilterList(root)
+        // ---- Per-app filter -------------------------------------------
+        root.addView(card("☰", "Per-app filter", "Which apps buzz your watch") {
+            addView(bodyText(
+                "Checked apps forward notifications to your watch. " +
+                    "Telegram itself is always skipped (loop prevention)."
+            ))
+            addAppFilterList(this)
+        })
+
+        // ---- Help / commands ------------------------------------------
+        root.addView(card("?", "Help — watch commands", "Send these to your bot") {
+            addView(infoBlock(
+                "menu — numbered menu\n" +
+                    "pause / play / skip / prev — music\n" +
+                    "vol+ / vol- — volume\n" +
+                    "reply <text> — reply to last notification\n" +
+                    "dismiss · ring · flashlight on/off · dnd on/off\n" +
+                    "lights on/off/50/red/warm/cool/status\n" +
+                    "lights movie/night/focus/sunrise/party\n" +
+                    "lights off in 30 — timer\n" +
+                    "mac status/lock/sleep/wake/screenshot\n" +
+                    "mac say <text> · mac open <app>\n" +
+                    "spark <message> — ask Spark\n" +
+                    "status · help",
+                mono = true, size = 13.5f
+            ))
+        })
 
         refreshStatus()
     }
@@ -284,7 +547,7 @@ class MainActivity : Activity() {
             emptyList()
         }
         for ((pkg, label) in apps) {
-            val check = CheckBox(this).apply {
+            val check = styleCheck(CheckBox(this).apply {
                 text = label
                 isChecked = prefs.isPackageAllowed(pkg)
                 setOnCheckedChangeListener { _, checked ->
@@ -298,7 +561,7 @@ class MainActivity : Activity() {
                     prefs.deniedPackages = denied
                     prefs.allowedPackages = allowed
                 }
-            }
+            })
             root.addView(check)
         }
     }
@@ -487,6 +750,25 @@ class MainActivity : Activity() {
         val batteryOk = pm.isIgnoringBatteryOptimizations(packageName)
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         toggleButton.text = if (prefs.serviceEnabled) "Stop bridge" else "Start bridge"
+        if (::bridgePill.isInitialized) {
+            when {
+                BridgeService.isRunning -> {
+                    bridgePill.text = "● Bridge running"
+                    bridgePill.setTextColor(okColor)
+                }
+                prefs.serviceEnabled -> {
+                    bridgePill.text = "● Bridge not running"
+                    bridgePill.setTextColor(warnColor)
+                }
+                else -> {
+                    bridgePill.text = "● Bridge stopped"
+                    bridgePill.setTextColor(textMuted)
+                }
+            }
+            accessPill.text =
+                if (listenerOk) "● Notifications on" else "● Notifications off"
+            accessPill.setTextColor(if (listenerOk) okColor else warnColor)
+        }
         statusLabel.text = buildString {
             append("Bot configured: ").append(if (prefs.isConfigured()) "yes" else "no").append("\n")
             append("Bridge running: ").append(
@@ -559,7 +841,7 @@ class MainActivity : Activity() {
     private fun showBulbSelection(bulbs: List<AiDotBulb>) {
         aidotBulbList.removeAllViews()
         for (bulb in bulbs) {
-            val check = CheckBox(this).apply {
+            val check = styleCheck(CheckBox(this).apply {
                 text = bulb.name + (bulb.modelId?.let { " ($it)" } ?: "")
                 isChecked = bulb.id in prefs.aidotSelectedBulbIds
                 setOnCheckedChangeListener { _, checked ->
@@ -567,7 +849,7 @@ class MainActivity : Activity() {
                     if (checked) sel.add(bulb.id) else sel.remove(bulb.id)
                     prefs.aidotSelectedBulbIds = sel
                 }
-            }
+            })
             aidotBulbList.addView(check)
         }
     }

@@ -19,11 +19,13 @@ rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex"
 #  so inject it into a temp copy here.)
 sed 's|<manifest |<manifest package="com.joseph.cybermanwatch" |' \
   app/src/main/AndroidManifest.xml > "$OUT/AndroidManifest.xml"
+"$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" \
   -I "$ANDROID_JAR" \
+  -R "$OUT/res.zip" --auto-add-overlay \
   --manifest "$OUT/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 9 --version-name 1.4.2
+  --version-code 10 --version-name 1.5.0
 
 # 2. Compile Kotlin sources
 find app/src/main/java -name '*.kt' > "$OUT/sources.txt"

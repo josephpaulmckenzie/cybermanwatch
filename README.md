@@ -54,6 +54,14 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.5.0:** just install it over 1.4.2 — same signing
+> key, no uninstall, all settings and your pairing carry over. New
+> look only: dark Cyberman-inspired theme (charcoal-navy, silver,
+> teal-cyan accent), header with live bridge/notification status
+> pills, section cards for each setup step, and a proper app icon
+> (silver head ring, teal handlebar arc + eyes). No behavior changes —
+> every control works exactly as before.
+>
 > **Upgrading to 1.4.2:** just install it over 1.4.1 — same signing
 > key, no uninstall, all settings and your pairing carry over, and
 > your existing relay topic keeps working with no re-setup. Fix: the
@@ -307,7 +315,7 @@ authorization), light scenes/timer parsing and scene-runner
 cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
 relay, and dictation-punctuation tolerance — 124 tests.
-Version 1.4.2
-(versionCode 9), signed with the preserved key at
+Version 1.5.0
+(versionCode 10), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.
