@@ -4,10 +4,14 @@ Forwards your Moto G notifications to your own private Telegram bot — read
 them on your Apple Watch (Series 4) with the Mercury app — and lets you
 control your phone by messaging the bot: music pause/play/skip, volume,
 reply to the last message, ring/find phone, flashlight, Do Not Disturb,
-dismiss notifications, and your AiDot light bulbs.
+dismiss notifications, your AiDot light bulbs (scenes + timers), your
+Mac (via CybermanMac), and Spark itself (`spark <message>`).
 
-**Privacy:** everything goes only to *your* Telegram bot. No analytics, no
-third-party servers. Your bot token is stored encrypted on the phone
+**Privacy:** notifications/commands go only to *your* Telegram bot. No
+analytics. Two optional 1.4 features talk elsewhere, only if you set
+them up: Mac control talks to your own CybermanMac agent on your LAN,
+and the Spark relay passes messages through the public ntfy.sh relay
+under a secret topic (see 5d — read the warning there). Your bot token is stored encrypted on the phone
 (AndroidKeyStore AES-GCM) and is never logged. **Treat the token like a
 password** — anyone who has it controls your bot. If it ever leaks, message
 @BotFather `/revoke` and get a new one.
@@ -49,6 +53,11 @@ Messages from anyone else who finds your bot are ignored.
 > new setups, makes credential-save failures loud instead of silent,
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
+>
+> **Upgrading to 1.4.0:** just install it over 1.3.2 — same signing
+> key, no uninstall, all settings and your pairing carry over. New:
+> light scenes + timers, Mac control from the watch, and talk-to-Spark
+> relay (each needs a one-time setup in the app, below).
 >
 > **1.3.1 menu fix:** Mercury on the watch does not display Telegram
 > inline buttons, so the menu is now a **numbered text menu**: send
@@ -113,11 +122,12 @@ Messages from anyone else who finds your bot are ignored.
 - `vol+`, `vol-` — volume
 - `menu` — numbered text menu (aliases: `gui`, `buttons`, `panel`).
   Mercury on the watch doesn't show Telegram inline buttons, so reply
-  with a number: 1 Lights, 2 Music, 3 Phone, 4 Status, 0 back/close.
+  with a number: 1 Lights, 2 Music, 3 Phone, 4 Status, 5 Mac, 6 Spark,
+  0 back/close.
   Submenus work the same way (e.g. Lights: 1 on, 2 off, 11 status,
   0 back) and are re-sent after each action. A menu stays active for
   15 minutes; a number with no menu open just prompts you to send
-  `menu`. `lights`, `music`, `phone` jump straight to that submenu,
+  `menu`. `lights`, `music`, `phone`, `mac` jump straight to that submenu,
   and `back` goes back while a menu is open. In Telegram on your
   phone the same menus also have tappable buttons.
 - `controls` — opens the Music menu directly
@@ -132,7 +142,23 @@ Messages from anyone else who finds your bot are ignored.
 - `lights red` — color (red/green/blue/purple/pink/orange/yellow/cyan/
   teal/magenta/white, or hex like `lights #00ff00`)
 - `lights warm` / `lights cool` / `lights 3000k` — white temperature
-- `lights status` — report each bulb's state
+- `lights status` — report each bulb's state (plus pending timer/scene)
+- `lights movie` — scene: 15% warm 2700K
+- `lights night` — scene: 5% warm 2200K
+- `lights focus` (alias `bright`) — scene: 100% cool 5000K
+- `lights sunrise` — scene: fade 5%→100%, 2200K→4000K over 10 minutes
+- `lights party` — scene: color cycle for 2 minutes, ends warm white
+  (any other lights command cancels a running scene)
+- `lights off in 30` / `lights on in 15` — timer (minutes; `30m`,
+  `1h`, `1h30m` also work; 1 min–12 h). One timer at a time; a new one
+  replaces the old. `lights timer cancel` cancels. The deadline is
+  saved, so it survives a bridge restart (fires at once if overdue).
+- `mac status` / `mac lock` / `mac sleep` / `mac wake` /
+  `mac screenshot` (photo lands in the bot chat) / `mac say <text>` /
+  `mac open <app name or url>` — CybermanMac agent (see 5c).
+  No terminal/shell command, deliberately.
+- `spark <message>` (alias `ask spark <message>`) — ask Spark from
+  your wrist; the reply buzzes here, can take a minute (see 5d).
 
 ### 5b. AiDot lights (optional, new in 1.1)
 Controls AiDot Wi-Fi bulbs (e.g. Wi-Fi RGBW A19 2nd Gen) directly over
@@ -158,6 +184,42 @@ once a day; changing your AiDot email/password clears it.
 5. Tap **Test: lights on** / **Test: lights off** in the app, or send
    `lights on` to your bot from Mercury on the watch. The reply tells
    you per bulb what happened.
+
+### 5c. Mac control (optional, new in 1.4)
+Controls your Mac from your watch through the CybermanMac agent
+(token-gated LAN HTTP, default port 8765). Setup:
+1. Start the CybermanMac agent on your Mac. It prints the **Mac IP**,
+   **port**, and **pairing token**.
+2. In CybermanWatch, scroll to **Mac control**, enter those three,
+   tap **Save Mac settings**, then **Test Mac connection**.
+3. From the watch: `mac status`, `mac lock`, `mac sleep`, `mac wake`,
+   `mac screenshot`, `mac say <text>`, `mac open Safari` (or a URL) —
+   or menu → 5 Mac.
+Phone and Mac must be on the same Wi-Fi (or Tailscale). **LAN only —
+never port-forward the agent.** The pairing token is stored encrypted
+on the phone. Lock/screenshot may need Accessibility / Screen
+Recording permission for the agent on the Mac; the bot reply surfaces
+the agent's error honestly if so. If your agent is a newer version
+than the API this was built against, unknown endpoints report a clear
+404-style error instead of fake success.
+
+### 5d. Talk to Spark (optional, new in 1.4)
+Send `spark <message>` to your bot from Mercury; Spark's reply comes
+back as a bot message and buzzes your wrist. How it works: the app
+posts your message to a secret topic on **ntfy.sh** (a free public
+relay), Spark polls it, answers, and posts the reply back; the bridge
+polls for replies every ~15s while running.
+Setup:
+1. In CybermanWatch, scroll to **Talk to Spark**, tap
+   **Create / show relay topic**, then **Copy relay topic**.
+2. Give that exact topic to Spark in chat, once. Spark sets up its
+   side; after that `spark <message>` just works.
+**Security, honestly:** ntfy.sh is a public server and messages are
+not end-to-end encrypted. The random topic name is the only secret —
+anyone who learns it can read your Spark messages and post fake
+replies. Treat it like a password, never send passwords/secrets
+through `spark`, and tap **Regenerate relay topic** if it leaks
+(then give Spark the new topic; the old one stops working).
 
 ### 6. Cancel the Merge trial
 Once CybermanWatch is buzzing your wrist reliably for a day or two, cancel
@@ -211,6 +273,12 @@ installed until you've confirmed the bridge works — then you can delete it.
 - No health/activity sync, no native watch alerts (they arrive as Telegram
   messages), no phone calls from the watch.
 - Debug-signed APK (fine for personal sideloading; not Play Store).
+- Spark relay replies only arrive while the bridge is running, and
+  take seconds-to-a-minute (relay polling, not instant chat).
+- A running scene (sunrise/party) stops if the bridge restarts; the
+  lights timer survives restart (deadline is persisted).
+- Mac control needs the CybermanMac agent running and reachable on
+  the LAN/Tailscale; a sleeping Mac can't answer until it wakes.
 
 ## Source
 Kotlin, single module, minSdk 26 / targetSdk 34, package
@@ -221,9 +289,12 @@ protocol (framing, AES, login/action JSON, discovery, bulb parsing,
 cache codec, parallel bulb runner), the menu callback mapping,
 numbered text-menu rendering and number resolution, secure pairing
 (correct/wrong/expired/reused/competing/cancelled/restart), secret-box
-encryption failure modes, and poll policy (duplicate/stale/backoff/
-authorization) — 52 tests.
-Version 1.3.2
-(versionCode 6), signed with the preserved key at
+encryption failure modes, poll policy (duplicate/stale/backoff/
+authorization), light scenes/timer parsing and scene-runner
+cancellation, Mac command parsing/response/error mapping against a
+fake agent, and Spark relay topic/codec/dedupe/client against a fake
+relay — 116 tests.
+Version 1.4.0
+(versionCode 7), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

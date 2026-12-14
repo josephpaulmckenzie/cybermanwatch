@@ -933,14 +933,52 @@ class AiDotController(private val context: Context) {
     )
 
     fun execute(arg: String): String {
+        val a = arg.trim().lowercase()
+        // Scenes + timers (v1.4) intercept before the plain parser.
+        if (LightTimerParser.isCancel(a)) {
+            return if (LightScheduler.cancelTimer(context))
+                "⏰ Lights timer cancelled."
+            else "⏰ No lights timer was pending."
+        }
+        LightTimerParser.parse(a)?.let { request ->
+            if (notSetUp()) return SETUP_MESSAGE
+            val replaced = LightScheduler.scheduleTimer(context, request)
+            return "⏰ Timer set: lights ${request.action} in " +
+                LightTimerParser.formatDelay(request.delayMs) +
+                if (replaced) " (replaced the previous timer)." else "."
+        }
+        if (LightScenes.isScene(a)) {
+            if (notSetUp()) return SETUP_MESSAGE
+            val steps = LightScenes.scene(a) ?: return LightCommandParser.USAGE
+            LightScheduler.startScene(context, a, steps)
+            return "💡 Scene '$a' started — ${LightScenes.describe(a)}\n" +
+                "Any other lights command cancels it."
+        }
         val intent = LightCommandParser.parse(arg)
-        if (intent is LightIntent.Help) return LightCommandParser.USAGE
-        if (intent is LightIntent.Invalid) return intent.message
+        if (intent is LightIntent.Help) return LightCommandParser.USAGE + SCENE_USAGE
+        if (intent is LightIntent.Invalid) return intent.message + SCENE_USAGE
+        if (notSetUp()) return SETUP_MESSAGE
+        // A manual lights command cancels a running scene (not a timer).
+        LightScheduler.cancelScene()
+        return executeInternal(intent, LightCommandParser.attrFor(intent))
+    }
+
+    /** Applies a raw attr map (scene steps). Returns a result summary. */
+    fun executeAttr(attr: Map<String, Any?>): String {
+        if (notSetUp()) return SETUP_MESSAGE
+        return executeInternal(null, attr)
+    }
+
+    private fun notSetUp(): Boolean {
         val prefs = Prefs(context)
-        if (prefs.aidotEmail.isBlank() || prefs.aidotPassword.isBlank())
-            return "💡 AiDot isn't set up yet. Open CybermanWatch on your phone, " +
-                "scroll to AiDot lights, enter your AiDot email + password, " +
-                "tap 'Save AiDot login' then 'Find my bulbs'."
+        return prefs.aidotEmail.isBlank() || prefs.aidotPassword.isBlank()
+    }
+
+    private fun executeInternal(
+        intent: LightIntent?,
+        attr: Map<String, Any?>?
+    ): String {
+        val prefs = Prefs(context)
         return try {
             val client = AiDotClient(context, prefs)
             // Fast path: cached session + bulbs, straight to the LAN.
@@ -959,7 +997,7 @@ class AiDotController(private val context: Context) {
                 return "💡 None of your selected bulbs were found. " +
                     "Open CybermanWatch and re-check the bulb selection " +
                     "(or clear it to control all bulbs)."
-            var results = runTargets(client, targets, intent)
+            var results = runTargets(client, targets, intent, attr)
 
             // Cached local key refused (rotated?): refresh from cloud
             // once and retry, instead of failing until cache expiry.
@@ -968,19 +1006,29 @@ class AiDotController(private val context: Context) {
                 val fresh = try { client.fetchBulbs() } catch (e: Exception) { emptyList() }
                 if (fresh.isNotEmpty()) {
                     targets = selectTargets(fresh, prefs)
-                    results = runTargets(client, targets, intent)
+                    results = runTargets(client, targets, intent, attr)
                 }
             }
 
             val okCount = results.count { it.ok }
             val head = when {
                 intent is LightIntent.Status -> "💡 Lights:"
-                okCount > 0 -> "💡 Lights ${LightCommandParser.describe(intent)} " +
+                okCount > 0 && intent != null ->
+                    "💡 Lights ${LightCommandParser.describe(intent)} " +
+                    "($okCount/${targets.size} bulb${if (targets.size == 1) "" else "s"})"
+                okCount > 0 -> "💡 Scene step applied " +
                     "($okCount/${targets.size} bulb${if (targets.size == 1) "" else "s"})"
                 else -> "💡 Couldn't reach any bulb. Phone and bulb must be on " +
                     "the same Wi-Fi, and the bulb powered at the switch."
             }
-            (listOf(head) + results.map { it.line }).joinToString("\n")
+            val extra = mutableListOf<String>()
+            if (intent is LightIntent.Status) {
+                LightScheduler.timerStatus(context)?.let { extra.add(it) }
+                LightScheduler.sceneRunning()?.let {
+                    extra.add("🎬 Scene running: $it (any lights command cancels)")
+                }
+            }
+            (listOf(head) + results.map { it.line } + extra).joinToString("\n")
         } catch (e: AiDotException) {
             "💡 ${e.message}"
         } catch (e: Exception) {
@@ -998,8 +1046,8 @@ class AiDotController(private val context: Context) {
 
     /** All target bulbs in parallel; offline ones don't delay the rest. */
     private fun runTargets(client: AiDotClient, targets: List<AiDotBulb>,
-                           intent: LightIntent): List<BulbResult> {
-        val attr = LightCommandParser.attrFor(intent)
+                           intent: LightIntent?,
+                           attr: Map<String, Any?>?): List<BulbResult> {
         // One shared discovery scan, only if some bulb actually needs it
         // (no known IP, or known IP didn't answer).
         val discovery = object {
@@ -1017,7 +1065,7 @@ class AiDotController(private val context: Context) {
     }
 
     private fun runBulb(client: AiDotClient, bulb: AiDotBulb,
-                        intent: LightIntent, attr: Map<String, Any?>?,
+                        intent: LightIntent?, attr: Map<String, Any?>?,
                         discover: () -> Map<String, String>): BulbResult {
         val knownIp = bulb.knownIp
         if (knownIp != null) {
@@ -1044,7 +1092,7 @@ class AiDotController(private val context: Context) {
     }
 
     private fun tryDiscovered(client: AiDotClient, bulb: AiDotBulb, ip: String,
-                              intent: LightIntent,
+                              intent: LightIntent?,
                               attr: Map<String, Any?>?): BulbResult =
         try {
             val state = client.talkToBulb(bulb, ip, attr)
@@ -1057,7 +1105,7 @@ class AiDotController(private val context: Context) {
             BulbResult(false, "• ${bulb.name}: unreachable (${shortError(e)})")
         }
 
-    private fun stateText(intent: LightIntent, state: Map<String, Any?>?): String {
+    private fun stateText(intent: LightIntent?, state: Map<String, Any?>?): String {
         if (intent !is LightIntent.Status) return "done"
         if (state == null) return "answered (no state reported)"
         val on = state["OnOff"].asInt()
@@ -1079,6 +1127,14 @@ class AiDotController(private val context: Context) {
     }
 
     companion object {
+        private const val SETUP_MESSAGE =
+            "💡 AiDot isn't set up yet. Open CybermanWatch on your phone, " +
+            "scroll to AiDot lights, enter your AiDot email + password, " +
+            "tap 'Save AiDot login' then 'Find my bulbs'."
+        private const val SCENE_USAGE = "\nlights movie/sunrise/party/night/focus — scenes" +
+            "\nlights off in 30 — timer (also 'on in 15', 'off in 1h')" +
+            "\nlights timer cancel"
+
         private val refreshing = AtomicBoolean(false)
 
         /**

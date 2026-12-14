@@ -5,7 +5,7 @@ package com.joseph.cybermanwatch
 enum class Command {
     PAUSE, PLAY, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
-    DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, UNKNOWN
+    DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -43,6 +43,12 @@ object CommandParser {
             "status", "ping" -> ParsedCommand(Command.STATUS)
             "reply", "r" -> ParsedCommand(Command.REPLY, rest)
             "lights", "light", "bulb", "bulbs" -> ParsedCommand(Command.LIGHTS, rest)
+            "mac" -> ParsedCommand(Command.MAC, rest)
+            "spark" -> ParsedCommand(Command.SPARK, rest)
+            "ask" -> ParsedCommand(
+                Command.SPARK,
+                rest.removePrefix("spark ").removePrefix("Spark ").trim()
+            )
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
     }
@@ -133,7 +139,7 @@ object NoiseFilter {
  * Legacy v1.0-v1.2 music-control callbacks ("prev", "toggle", ...) are
  * still understood so old button messages keep working.
  */
-enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE }
+enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE, MAC }
 
 data class MenuButton(val label: String, val callbackData: String)
 
@@ -156,6 +162,7 @@ object Menu {
         MenuScreen.LIGHTS -> "💡 Lights"
         MenuScreen.MUSIC -> "🎵 Music"
         MenuScreen.PHONE -> "📱 Phone"
+        MenuScreen.MAC -> "🖥 Mac"
     }
 
     private fun nav(label: String, screen: MenuScreen) =
@@ -174,7 +181,9 @@ object Menu {
             nav("💡 Lights", MenuScreen.LIGHTS),
             nav("🎵 Music", MenuScreen.MUSIC),
             nav("📱 Phone", MenuScreen.PHONE),
-            act("📊 Status", screen, "status")
+            act("📊 Status", screen, "status"),
+            nav("🖥 Mac", MenuScreen.MAC),
+            act("✨ Spark", screen, "spark")
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -188,6 +197,12 @@ object Menu {
             act("🟣 Purple", screen, "lights purple"),
             act("⚪ White", screen, "lights white"),
             act("📊 Status", screen, "lights status"),
+            act("🎬 Movie", screen, "lights movie"),
+            act("🌅 Sunrise", screen, "lights sunrise"),
+            act("🎉 Party", screen, "lights party"),
+            act("🌙 Night", screen, "lights night"),
+            act("☀️ Focus", screen, "lights focus"),
+            act("⏰ Off in 30", screen, "lights off in 30"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
         MenuScreen.MUSIC -> listOf(
@@ -206,6 +221,15 @@ object Menu {
             act("🌙 DND on", screen, "dnd on"),
             act("☀️ DND off", screen, "dnd off"),
             act("🧹 Dismiss", screen, "dismiss"),
+            nav("⬅ Menu", MenuScreen.MAIN)
+        )
+        MenuScreen.MAC -> listOf(
+            act("📊 Status", screen, "mac status"),
+            act("🔒 Lock", screen, "mac lock"),
+            act("😴 Sleep", screen, "mac sleep"),
+            act("⏰ Wake", screen, "mac wake"),
+            act("📸 Screenshot", screen, "mac screenshot"),
+            act("🗣 Say hi", screen, "mac say Hello from the watch"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
     }
@@ -281,6 +305,8 @@ object BotCommands {
         "lights" to "Lights menu / lights on, off, red...",
         "music" to "Music menu",
         "phone" to "Phone menu",
+        "mac" to "Mac menu / mac status, lock, screenshot...",
+        "spark" to "Ask Spark (spark <message>)",
         "status" to "Bridge status",
         "help" to "All commands"
     )

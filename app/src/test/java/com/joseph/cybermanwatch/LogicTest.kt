@@ -168,9 +168,14 @@ class LogicTest {
         assertEquals(MenuChoice.Action(MenuScreen.MUSIC, "prev"), Menu.resolveNumber(MenuScreen.MUSIC, 3))
         assertEquals(MenuChoice.Action(MenuScreen.PHONE, "ring"), Menu.resolveNumber(MenuScreen.PHONE, 1))
         assertEquals(MenuChoice.Action(MenuScreen.PHONE, "dismiss"), Menu.resolveNumber(MenuScreen.PHONE, 7))
+        // v1.4: main 5 Mac, 6 Spark; lights scenes appended after 11.
+        assertEquals(MenuChoice.Nav(MenuScreen.MAC), Menu.resolveNumber(MenuScreen.MAIN, 5))
+        assertEquals(MenuChoice.Action(MenuScreen.MAIN, "spark"), Menu.resolveNumber(MenuScreen.MAIN, 6))
+        assertEquals(MenuChoice.Action(MenuScreen.LIGHTS, "lights movie"), Menu.resolveNumber(MenuScreen.LIGHTS, 12))
+        assertEquals(MenuChoice.Action(MenuScreen.MAC, "mac screenshot"), Menu.resolveNumber(MenuScreen.MAC, 5))
         // Out of range.
-        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MAIN, 5))
-        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.LIGHTS, 12))
+        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MAIN, 7))
+        assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.LIGHTS, 18))
         assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.MUSIC, 99))
         assertEquals(MenuChoice.Invalid, Menu.resolveNumber(MenuScreen.PHONE, -1))
     }

@@ -114,6 +114,53 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_AIDOT_TERMINAL, "") ?: ""
         set(value) = sp.edit().putString(KEY_AIDOT_TERMINAL, value).apply()
 
+    // --- CybermanMac (Mac control from the watch; LAN only) ---
+
+    var macHost: String
+        get() = sp.getString(KEY_MAC_HOST, "") ?: ""
+        set(value) = sp.edit().putString(KEY_MAC_HOST, value.trim()).apply()
+
+    var macPort: Int
+        get() = sp.getInt(KEY_MAC_PORT, 8765)
+        set(value) = sp.edit().putInt(KEY_MAC_PORT, value).apply()
+
+    /** CybermanMac pairing token, encrypted like the bot token. */
+    var macToken: String
+        get() = readSecret(KEY_MAC_TOKEN)
+        set(value) {
+            check(saveSecret(KEY_MAC_TOKEN, value.trim())) {
+                "Could not encrypt the Mac pairing token; it was NOT saved."
+            }
+        }
+
+    fun isMacConfigured(): Boolean = macHost.isNotBlank() && macToken.isNotBlank()
+
+    // --- Spark relay (ntfy.sh pipe; topic is the only secret) ---
+
+    /** Relay topic, encrypted at rest: knowing it lets anyone read/post. */
+    var relayTopic: String
+        get() = readSecret(KEY_RELAY_TOPIC)
+        set(value) {
+            check(saveSecret(KEY_RELAY_TOPIC, value.trim())) {
+                "Could not encrypt the relay topic; it was NOT saved."
+            }
+        }
+
+    /** ntfy poll cursor (epoch seconds) for relay replies. */
+    var relayLastSeenSec: Long
+        get() = sp.getLong(KEY_RELAY_SEEN, 0L)
+        set(value) = sp.edit().putLong(KEY_RELAY_SEEN, value).apply()
+
+    // --- Lights timer (persisted so it survives bridge restart) ---
+
+    var lightsTimerDeadlineMs: Long
+        get() = sp.getLong(KEY_LIGHTS_TIMER_DEADLINE, 0L)
+        set(value) { sp.edit().putLong(KEY_LIGHTS_TIMER_DEADLINE, value).commit() }
+
+    var lightsTimerAction: String
+        get() = sp.getString(KEY_LIGHTS_TIMER_ACTION, "") ?: ""
+        set(value) { sp.edit().putString(KEY_LIGHTS_TIMER_ACTION, value).commit() }
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -184,5 +231,12 @@ class Prefs(context: Context) {
         private const val KEY_AIDOT_BULBS = "aidot_selected_bulbs"
         private const val KEY_AIDOT_TERMINAL = "aidot_terminal_id"
         private const val KEY_AIDOT_CACHE = "aidot_cache_enc"
+        private const val KEY_MAC_HOST = "mac_host"
+        private const val KEY_MAC_PORT = "mac_port"
+        private const val KEY_MAC_TOKEN = "mac_token_enc"
+        private const val KEY_RELAY_TOPIC = "relay_topic_enc"
+        private const val KEY_RELAY_SEEN = "relay_last_seen_sec"
+        private const val KEY_LIGHTS_TIMER_DEADLINE = "lights_timer_deadline_ms"
+        private const val KEY_LIGHTS_TIMER_ACTION = "lights_timer_action"
     }
 }

@@ -24,6 +24,7 @@ class BridgeService : Service() {
     // commands after a new instance starts (stop->start overlap).
     @Volatile private var generation = 0
     private var worker: Thread? = null
+    private var relayWorker: Thread? = null
     private lateinit var handler: CommandHandler
 
     // Numbered text-menu state (Mercury can't show inline buttons, so
@@ -36,6 +37,12 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         handler = CommandHandler(this)
+        // Mac screenshots go out as Telegram photos to the paired chat.
+        handler.photoSink = { jpeg, caption ->
+            val prefs = Prefs(this)
+            prefs.isConfigured() &&
+                TelegramApi(prefs.botToken).sendPhoto(prefs.chatId, jpeg, caption)
+        }
         // Warm the AiDot cache in the background so the first lights
         // command doesn't pay the cold cloud-login cost.
         AiDotController.prewarm(this)
@@ -55,6 +62,9 @@ class BridgeService : Service() {
             isRunning = true
             val gen = ++generation
             worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop(gen) }
+            relayWorker = thread(name = "spark-relay", isDaemon = true) { relayLoop(gen) }
+            // Re-arm a persisted lights timer (fires at once if overdue).
+            LightScheduler.rearmOnBridgeStart(this)
             // Register the bot command list (fire-and-forget) so clients
             // with a command menu offer taps.
             thread(name = "set-commands", isDaemon = true) {
@@ -77,6 +87,7 @@ class BridgeService : Service() {
         isRunning = false
         generation++
         worker?.interrupt()
+        relayWorker?.interrupt()
         try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
     }
@@ -120,6 +131,57 @@ class BridgeService : Service() {
             } catch (e: Exception) {
                 sleepQuietly(backoffMs)
                 backoffMs = PollPolicy.nextBackoffMs(backoffMs)
+            }
+        }
+    }
+
+    /**
+     * Spark relay: poll the ntfy down-topic for Spark's replies and
+     * forward them to the paired chat (buzzes the watch). Only while
+     * the bridge runs; deduped by message id; cursor persisted so a
+     * restart doesn't replay old replies.
+     */
+    private fun relayLoop(gen: Int) {
+        val deduper = RelayDeduper()
+        var backoffMs = 15_000L
+        while (running && gen == generation) {
+            try {
+                val prefs = Prefs(this)
+                val topic = prefs.relayTopic
+                if (!prefs.isConfigured() || !prefs.serviceEnabled ||
+                    !RelayTopic.isValid(topic)
+                ) {
+                    sleepQuietly(20_000)
+                    continue
+                }
+                var since = prefs.relayLastSeenSec
+                if (since <= 0L) {
+                    // First run: don't replay ancient replies.
+                    since = System.currentTimeMillis() / 1000 - 120
+                    prefs.relayLastSeenSec = since
+                }
+                val replies = RelayClient(topic).pollReplies(since)
+                if (replies == null) {
+                    sleepQuietly(backoffMs)
+                    backoffMs = minOf(backoffMs * 2, 120_000L)
+                    continue
+                }
+                backoffMs = 15_000L
+                var maxSeen = since
+                for ((ntfyTimeSec, msg) in replies) {
+                    if (ntfyTimeSec > maxSeen) maxSeen = ntfyTimeSec
+                    if (!deduper.firstSeen(msg.id)) continue
+                    if (!running || gen != generation) break
+                    TelegramApi(prefs.botToken)
+                        .sendMessage(prefs.chatId, "✨ Spark: ${msg.text}")
+                }
+                if (maxSeen > since) prefs.relayLastSeenSec = maxSeen
+                sleepQuietly(15_000)
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                try { sleepQuietly(backoffMs) } catch (ie: InterruptedException) { break }
+                backoffMs = minOf(backoffMs * 2, 120_000L)
             }
         }
     }
@@ -180,6 +242,7 @@ class BridgeService : Service() {
                 if (trimmed.contains(' ')) null else MenuScreen.LIGHTS
             "music", "controls", "remote" -> MenuScreen.MUSIC
             "phone" -> MenuScreen.PHONE
+            "mac" -> if (trimmed.contains(' ')) null else MenuScreen.MAC
             else -> null
         }
         if (section != null) {

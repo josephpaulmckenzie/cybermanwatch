@@ -58,6 +58,59 @@ class TelegramApi(private val token: String) {
         return post("editMessageText", body) != null
     }
 
+    /** Sends a JPEG photo (Mac screenshot) via multipart sendPhoto. */
+    fun sendPhoto(chatId: Long, jpeg: ByteArray, caption: String = ""): Boolean {
+        val boundary = "----CybermanWatch" + System.nanoTime()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://api.telegram.org/bot$token/sendPhoto").openConnection()
+                as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                doOutput = true
+                setRequestProperty(
+                    "Content-Type", "multipart/form-data; boundary=$boundary"
+                )
+            }
+            conn.outputStream.use { out ->
+                fun field(name: String, value: String) {
+                    out.write(("--$boundary\r\n" +
+                        "Content-Disposition: form-data; name=\"$name\"\r\n\r\n" +
+                        "$value\r\n").toByteArray(Charsets.UTF_8))
+                }
+                field("chat_id", chatId.toString())
+                if (caption.isNotBlank()) field("caption", caption.take(1024))
+                out.write(("--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"photo\"; " +
+                    "filename=\"screenshot.jpg\"\r\n" +
+                    "Content-Type: image/jpeg\r\n\r\n").toByteArray(Charsets.UTF_8))
+                out.write(jpeg)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            if (code in 200..299) {
+                lastError = null
+                true
+            } else {
+                lastError = try {
+                    "Telegram error $code: " +
+                        JSONObject(text ?: "").optString("description", "HTTP $code")
+                } catch (e: Exception) {
+                    "Telegram HTTP $code"
+                }
+                false
+            }
+        } catch (e: Exception) {
+            lastError = "Telegram sendPhoto failed (${e.javaClass.simpleName})"
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     /** Registers the bot command list; failures are non-fatal. */
     fun setMyCommands(): Boolean =
         post("setMyCommands", JSONObject(BotCommands.json())) != null

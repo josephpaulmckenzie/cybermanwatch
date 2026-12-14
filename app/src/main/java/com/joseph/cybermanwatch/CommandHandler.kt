@@ -26,6 +26,9 @@ class CommandHandler(private val context: Context) {
     private var torchOn = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /** Set by BridgeService: delivers a photo (Mac screenshot) to the chat. */
+    @Volatile var photoSink: ((ByteArray, String) -> Boolean)? = null
+
     /** Executes a command; returns a reply string to send back to Telegram (or null). */
     fun execute(parsed: ParsedCommand): String? {
         return try {
@@ -46,11 +49,14 @@ class CommandHandler(private val context: Context) {
                 Command.DISMISS -> dismiss()
                 Command.REPLY -> reply(parsed.argument)
                 Command.LIGHTS -> AiDotController(context).execute(parsed.argument)
+                Command.MAC -> mac(parsed.argument)
+                Command.SPARK -> spark(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
                 Command.HELP -> HELP_TEXT
-                Command.UNKNOWN -> "🤔 Unknown command. Send 'help' for the list."
+                Command.UNKNOWN -> "🤔 Unknown command. Send 'help' for the list, " +
+                    "or 'spark <message>' to ask Spark."
             }
         } catch (e: Exception) {
             "⚠️ Command failed: ${e.javaClass.simpleName}"
@@ -245,6 +251,57 @@ class CommandHandler(private val context: Context) {
         }
     }
 
+    // --- Mac control (CybermanMac agent, LAN only) ---
+
+    private fun mac(arg: String): String {
+        val action = MacCommandParser.parse(arg)
+        if (action is MacCommandParser.MacAction.Help) return MacCommandParser.USAGE
+        if (action is MacCommandParser.MacAction.Invalid) return action.message
+        val prefs = Prefs(context)
+        if (!prefs.isMacConfigured())
+            return "🖥 Mac isn't set up yet. Open CybermanWatch on your phone, " +
+                "scroll to 'Mac control', enter your Mac's IP, port (8765) " +
+                "and the CybermanMac pairing token, tap 'Save Mac settings'. " +
+                "The agent prints all three when it starts on your Mac."
+        return when (val result = MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+            .execute(action)) {
+            is MacResult.Text -> result.message
+            is MacResult.Photo -> {
+                val sink = photoSink
+                if (sink != null && sink(result.jpeg, result.caption))
+                    "📸 Screenshot sent."
+                else "📸 Got the screenshot from your Mac, but sending it " +
+                    "to Telegram failed. Try 'mac screenshot' again."
+            }
+        }
+    }
+
+    // --- Spark relay (ntfy.sh pipe) ---
+
+    private fun spark(arg: String): String {
+        val text = arg.trim()
+        if (text.isEmpty())
+            return "✨ Ask Spark like this: spark what's on my calendar tomorrow?\n" +
+                "First time? Open CybermanWatch on your phone, scroll to " +
+                "'Talk to Spark', and give Spark the relay topic shown there."
+        val prefs = Prefs(context)
+        var topic = prefs.relayTopic
+        if (!RelayTopic.isValid(topic)) {
+            topic = RelayTopic.generate()
+            try {
+                prefs.relayTopic = topic
+            } catch (e: Exception) {
+                return "✨ Couldn't save a relay topic (${e.javaClass.simpleName}). " +
+                    "Open CybermanWatch on your phone and set it up under 'Talk to Spark'."
+            }
+        }
+        return if (RelayClient(topic).sendToSpark(text))
+            "✨ Sent to Spark — the reply will buzz here (can take a minute)."
+        else
+            "✨ Couldn't reach the relay (ntfy.sh). Check the phone's " +
+                "internet and try again."
+    }
+
     private fun status(): String {
         val controller = activeController()
         val nowPlaying = controller?.metadata
@@ -261,6 +318,15 @@ class CommandHandler(private val context: Context) {
                     "set up (send 'lights status')"
                 else "not set up"
             ).append("\n")
+            append("Mac control: ").append(
+                if (prefs.isMacConfigured()) "set up (${prefs.macHost}:${prefs.macPort})"
+                else "not set up"
+            ).append("\n")
+            append("Spark relay: ").append(
+                if (RelayTopic.isValid(prefs.relayTopic)) "ready (spark <message>)"
+                else "not set up"
+            ).append("\n")
+            LightScheduler.timerStatus(context)?.let { append(it).append("\n") }
             if (!nowPlaying.isNullOrBlank()) append("Now playing: ").append(nowPlaying)
             else append("Nothing playing.")
         }
@@ -285,6 +351,11 @@ lights 50 — brightness %
 lights red/blue/… — color
 lights warm/cool — white temp
 lights status
+lights movie/sunrise/party/night/focus — scenes
+lights off in 30 — timer (lights timer cancel)
+mac status/lock/sleep/wake/screenshot
+mac say <text> / mac open <app or url>
+spark <message> — ask Spark from your wrist
 status
 help"""
     }

@@ -33,6 +33,11 @@ class MainActivity : Activity() {
     private lateinit var aidotStatusLabel: TextView
     private lateinit var aidotBulbList: LinearLayout
     private lateinit var pairingLabel: TextView
+    private lateinit var macHostField: EditText
+    private lateinit var macPortField: EditText
+    private lateinit var macTokenField: EditText
+    private lateinit var macStatusLabel: TextView
+    private lateinit var relayTopicLabel: TextView
     private val pairing = PairingManager()
     @Volatile private var pairingActive = false
 
@@ -189,6 +194,59 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         root.addView(aidotBulbList)
+
+        root.addView(label("Mac control (optional)", 18f, bold = true))
+        root.addView(label(
+            "Control your Mac from your watch via CybermanMac: send " +
+                "'mac status', 'mac lock', 'mac sleep', 'mac screenshot', " +
+                "'mac say <text>' to your bot. Start the CybermanMac agent " +
+                "on your Mac — it prints the Mac IP, port (8765) and " +
+                "pairing token. Enter them here. LAN only: phone and Mac " +
+                "must be on the same Wi-Fi (or Tailscale); never " +
+                "port-forward the agent. The token is stored encrypted."
+        ))
+        macHostField = EditText(this).apply {
+            hint = "Mac IP / hostname (e.g. 192.168.1.20)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(prefs.macHost)
+        }
+        root.addView(macHostField)
+        macPortField = EditText(this).apply {
+            hint = "Port (8765)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(prefs.macPort.toString())
+        }
+        root.addView(macPortField)
+        macTokenField = EditText(this).apply {
+            hint = "CybermanMac pairing token"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.macToken)
+        }
+        root.addView(macTokenField)
+        root.addView(button("Save Mac settings") { saveMacSettings() })
+        root.addView(button("Test Mac connection") { testMac() })
+        macStatusLabel = label(
+            if (prefs.isMacConfigured())
+                "Mac settings saved. Tap 'Test Mac connection' to check."
+            else "Mac control not set up yet."
+        )
+        root.addView(macStatusLabel)
+
+        root.addView(label("Talk to Spark (optional)", 18f, bold = true))
+        root.addView(label(
+            "Send 'spark <message>' to your bot from your watch and Spark " +
+                "answers on your wrist. Messages travel through ntfy.sh, a " +
+                "public relay — your secret relay topic below is the only " +
+                "protection, so treat it like a password, give it to Spark " +
+                "once in chat, and never send passwords through it. " +
+                "Regenerate it if it ever leaks (then give Spark the new one)."
+        ))
+        relayTopicLabel = label(relayTopicText())
+        root.addView(relayTopicLabel)
+        root.addView(button("Create / show relay topic") { showRelayTopic() })
+        root.addView(button("Copy relay topic") { copyRelayTopic() })
+        root.addView(button("Regenerate relay topic") { regenerateRelayTopic() })
 
         root.addView(label("Per-app filter", 18f, bold = true))
         root.addView(label(
@@ -520,6 +578,90 @@ class MainActivity : Activity() {
         thread {
             val result = AiDotController(this).execute(arg)
             runOnUiThread { aidotStatusLabel.text = result }
+        }
+    }
+
+    private fun saveMacSettings(): Boolean {
+        val host = macHostField.text.toString().trim()
+        val port = macPortField.text.toString().trim().toIntOrNull() ?: 8765
+        val token = macTokenField.text.toString().trim()
+        if (host.isBlank() || token.isBlank()) {
+            toast("Enter the Mac IP and pairing token first.")
+            return false
+        }
+        if (port !in 1..65535) {
+            toast("Port must be 1-65535 (agent default is 8765).")
+            return false
+        }
+        return try {
+            prefs.macHost = host
+            prefs.macPort = port
+            prefs.macToken = token
+            macStatusLabel.text = "Mac settings saved. Tap 'Test Mac connection'."
+            toast("Mac settings saved (token encrypted on this phone).")
+            true
+        } catch (e: Exception) {
+            macStatusLabel.text = "⚠️ Mac settings NOT saved: ${e.message}"
+            toast("⚠️ Mac settings NOT saved.")
+            false
+        }
+    }
+
+    private fun testMac() {
+        if (!saveMacSettings()) return
+        macStatusLabel.text = "Asking your Mac…"
+        thread {
+            val result = MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+                .execute(MacCommandParser.MacAction.Status)
+            runOnUiThread {
+                macStatusLabel.text = when (result) {
+                    is MacResult.Text -> result.message
+                    is MacResult.Photo -> "Mac answered with a photo (unexpected)."
+                }
+            }
+        }
+    }
+
+    private fun relayTopicText(): String {
+        val topic = prefs.relayTopic
+        return if (RelayTopic.isValid(topic))
+            "Relay topic: $topic\nGive this exact topic to Spark in chat, once."
+        else "No relay topic yet. Tap 'Create / show relay topic'."
+    }
+
+    private fun showRelayTopic() {
+        if (!RelayTopic.isValid(prefs.relayTopic)) {
+            try {
+                prefs.relayTopic = RelayTopic.generate()
+                prefs.relayLastSeenSec = 0L
+            } catch (e: Exception) {
+                toast("⚠️ Couldn't save relay topic: ${e.message}")
+                return
+            }
+        }
+        relayTopicLabel.text = relayTopicText()
+    }
+
+    private fun copyRelayTopic() {
+        showRelayTopic()
+        val topic = prefs.relayTopic
+        if (!RelayTopic.isValid(topic)) return
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText("CybermanWatch relay topic", topic)
+        )
+        toast("Relay topic copied. Paste it to Spark in chat.")
+    }
+
+    private fun regenerateRelayTopic() {
+        try {
+            prefs.relayTopic = RelayTopic.generate()
+            prefs.relayLastSeenSec = 0L
+            relayTopicLabel.text = relayTopicText()
+            toast("New relay topic created. Give Spark the new one — " +
+                "the old topic no longer works.")
+        } catch (e: Exception) {
+            toast("⚠️ Couldn't save relay topic: ${e.message}")
         }
     }
 

@@ -1,0 +1,613 @@
+package com.joseph.cybermanwatch
+
+import java.io.IOException
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * CybermanMac control from the watch ("mac ..." commands), talking to the
+ * CybermanMac agent over the LAN:
+ *   GET  /api/ping       -> {ok,name,version,host,os}
+ *   GET  /api/status     -> {ok,os,time,host,diskFreeGB,diskTotalGB,
+ *                            battery,uptime,volume,wifi} (fields optional)
+ *   POST /api/power      {"action":"lock"|"sleep"|"wake"|"displayoff"}
+ *   GET  /api/screenshot?w=1280 -> JPEG bytes (or JSON error)
+ *   POST /api/say        {"text":"..."}
+ *   POST /api/open       {"app":"Safari"} or {"url":"https://..."}
+ * Auth is "Authorization: Bearer <pairing token>"; failures come back as
+ * {error:"..."} with 400/401/404/500/501.
+ *
+ * Verified against the CybermanMac agent v2.0 source; Joseph's Mac runs
+ * a newer (~2.3) agent, so every field is treated as optional and unknown
+ * fields are ignored rather than assumed. The agent's shell/terminal
+ * endpoint is deliberately never called from here.
+ *
+ * Pure JVM (HttpURLConnection + MiniJson from AiDot.kt, no Android APIs,
+ * no org.json) so it is unit-testable. The pairing token is sent only in
+ * the Authorization header to the configured host and never logged or
+ * included in any reply text.
+ */
+
+sealed class MacResult {
+    data class Text(val message: String) : MacResult()
+    data class Photo(val jpeg: ByteArray, val caption: String) : MacResult() {
+        override fun equals(other: Any?): Boolean =
+            other is Photo && caption == other.caption &&
+                jpeg.contentEquals(other.jpeg)
+        override fun hashCode(): Int =
+            31 * jpeg.contentHashCode() + caption.hashCode()
+    }
+}
+
+object MacCommandParser {
+
+    sealed class MacAction {
+        object Status : MacAction()
+        object Lock : MacAction()
+        object Sleep : MacAction()
+        object Wake : MacAction()
+        object Screenshot : MacAction()
+        object Help : MacAction()
+        data class Say(val text: String) : MacAction()
+        data class Open(val target: String) : MacAction()
+        data class Invalid(val message: String) : MacAction()
+    }
+
+    const val USAGE: String = "🖥️ Usage:\n" +
+        "mac status\n" +
+        "mac lock / mac sleep / mac wake\n" +
+        "mac screenshot\n" +
+        "mac say <text>\n" +
+        "mac open <app or URL>  (e.g. mac open Safari)\n" +
+        "mac help"
+
+    /**
+     * Parse the argument after "mac" (e.g. "lock", "say Hello There").
+     * Verb is case-insensitive; the say/open payload keeps its case.
+     * "" and "status" both mean Status.
+     */
+    fun parse(arg: String): MacAction {
+        val trimmed = arg.trim()
+        if (trimmed.isEmpty()) return MacAction.Status
+        val splitAt = trimmed.indexOfFirst { it.isWhitespace() }
+        val verb = (if (splitAt < 0) trimmed else trimmed.substring(0, splitAt))
+            .lowercase(Locale.US)
+        val rest = if (splitAt < 0) "" else trimmed.substring(splitAt).trim()
+        return when (verb) {
+            "status" ->
+                if (rest.isEmpty()) MacAction.Status
+                else MacAction.Invalid(USAGE)
+            "lock" ->
+                if (rest.isEmpty()) MacAction.Lock
+                else MacAction.Invalid(USAGE)
+            "sleep" ->
+                if (rest.isEmpty()) MacAction.Sleep
+                else MacAction.Invalid(USAGE)
+            "wake" ->
+                if (rest.isEmpty()) MacAction.Wake
+                else MacAction.Invalid(USAGE)
+            "screenshot", "screen", "shot" ->
+                if (rest.isEmpty()) MacAction.Screenshot
+                else MacAction.Invalid(USAGE)
+            "help" ->
+                if (rest.isEmpty()) MacAction.Help
+                else MacAction.Invalid(USAGE)
+            "say" ->
+                if (rest.isEmpty())
+                    MacAction.Invalid("🖥️ Usage: mac say <text>\n$USAGE")
+                else MacAction.Say(rest)
+            "open" ->
+                if (rest.isEmpty())
+                    MacAction.Invalid("🖥️ Usage: mac open <app or URL>\n$USAGE")
+                else MacAction.Open(rest)
+            else -> MacAction.Invalid(USAGE)
+        }
+    }
+}
+
+/** Pure helpers (URL normalization, error text, status summary) for tests. */
+object MacHttp {
+
+    /**
+     * "http://host:port" from whatever the user typed as host: trims
+     * spaces, strips an http:// or https:// prefix (the agent speaks
+     * plain HTTP on the LAN), drops any trailing slash/path/query, and
+     * strips userinfo. A port embedded in the host input
+     * ("192.168.1.5:9000", "http://mac.local:9000/") wins over [port];
+     * otherwise [port] is used as given (default-port choice is the
+     * caller's). Blank host yields "" so the caller can report setup.
+     * IPv6 literals work bracketed ("[::1]") or bare ("::1").
+     */
+    fun baseUrl(host: String, port: Int): String {
+        val (cleanHost, effectivePort) = parseHostPort(host, port)
+        if (cleanHost.isEmpty()) return ""
+        return "http://$cleanHost:$effectivePort"
+    }
+
+    /** Display form "host:port" matching [baseUrl], for error text. */
+    internal fun displayHostPort(host: String, port: Int): String {
+        val (cleanHost, effectivePort) = parseHostPort(host, port)
+        return if (cleanHost.isEmpty()) "your Mac" else "$cleanHost:$effectivePort"
+    }
+
+    private fun parseHostPort(host: String, port: Int): Pair<String, Int> {
+        var h = host.trim()
+        val lower = h.lowercase(Locale.US)
+        h = when {
+            lower.startsWith("http://") -> h.substring(7)
+            lower.startsWith("https://") -> h.substring(8)
+            else -> h
+        }.trim()
+        // Drop path/query/fragment: everything from the first / ? # that
+        // is outside an IPv6 bracket.
+        val bracketEnd = if (h.startsWith("[")) h.indexOf(']') else -1
+        val cut = h.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        if (cut >= 0 && cut > bracketEnd) h = h.substring(0, cut)
+        // Drop userinfo ("user@host"); auth is the pairing token header.
+        val at = h.lastIndexOf('@')
+        if (at >= 0) h = h.substring(at + 1)
+        h = h.trim().trimEnd('.')
+        if (h.isEmpty()) return "" to port
+
+        if (h.startsWith("[")) {
+            // [ipv6] or [ipv6]:port
+            val end = h.indexOf(']')
+            if (end > 0) {
+                val inside = h.substring(1, end)
+                val tail = h.substring(end + 1)
+                val embedded = if (tail.startsWith(":"))
+                    tail.substring(1).toIntOrNull() else null
+                return "[$inside]" to (embedded ?: port)
+            }
+            return h to port
+        }
+        val colons = h.count { it == ':' }
+        if (colons > 1) return "[$h]" to port // bare IPv6 literal
+        if (colons == 1) {
+            val name = h.substringBefore(':')
+            val embedded = h.substringAfter(':').toIntOrNull()
+            if (name.isNotEmpty() && embedded != null) return name to embedded
+        }
+        return h to port
+    }
+
+    /** Server {"error":"..."} text from a response body, if present. */
+    internal fun serverError(body: String): String? {
+        val trimmed = body.trim()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            MiniJson.parse(trimmed).asMap()?.get("error").asStr()?.trim()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Honest, watch-sized error text for a non-2xx agent reply. Surfaces
+     * the server's own error text when it sent one.
+     */
+    fun errorMessage(code: Int, body: String, host: String, port: Int): String {
+        val where = displayHostPort(host, port)
+        val server = serverError(body)
+        val detail = when {
+            server != null -> " Agent said: $server"
+            body.isNotBlank() && code >= 500 ->
+                " Agent said: ${body.trim().replace(Regex("\\s+"), " ").take(160)}"
+            else -> ""
+        }
+        return when (code) {
+            401, 403 ->
+                "🔒 Mac auth failed (HTTP $code) at $where — the pairing " +
+                    "token was rejected. Check the token in CybermanWatch " +
+                    "matches the CybermanMac agent on your Mac.$detail"
+            404 ->
+                "🖥️ Mac agent at $where answered HTTP 404 — that endpoint " +
+                    "is missing, so the agent may be too old (or a newer " +
+                    "agent version moved it). Update CybermanMac on the " +
+                    "Mac and try again.$detail"
+            501 ->
+                "🖥️ Mac agent at $where can't do that (HTTP 501 — not " +
+                    "implemented there, e.g. not running on macOS).$detail"
+            400 ->
+                "🖥️ Mac agent at $where rejected the request (HTTP 400).$detail"
+            in 500..599 ->
+                "🖥️ Mac agent at $where failed (HTTP $code).$detail"
+            else ->
+                "🖥️ Mac agent at $where answered HTTP $code.$detail"
+        }
+    }
+
+    /**
+     * Readable summary from /api/ping and/or /api/status maps; only
+     * fields actually present are shown, types are tolerated (numbers
+     * or numeric strings, pmset-style battery text, uptime string or
+     * uptimeSeconds).
+     */
+    fun summarizeStatus(ping: Map<String, Any?>?,
+                        status: Map<String, Any?>?): String {
+        if (ping == null && status == null)
+            return "🖥️ Mac: the agent answered but sent no status info."
+        val host = status?.get("host").asStr() ?: ping?.get("host").asStr()
+        val name = ping?.get("name").asStr()
+        val version = ping?.get("version").asStr()
+            ?: (ping?.get("version") as? Number)?.let { formatNumber(it) }
+        val os = status?.get("os").asStr() ?: ping?.get("os").asStr()
+
+        val lines = ArrayList<String>()
+        lines.add("🖥️ ${host ?: name ?: "Mac"} — online")
+        val agentBits = listOfNotNull(
+            name,
+            version?.let { "v$it" },
+            os?.let { if (it.equals("darwin", true)) "macOS" else it }
+        )
+        if (agentBits.isNotEmpty())
+            lines.add("Agent: ${agentBits.joinToString(" · ")}")
+
+        status?.let { s ->
+            batteryText(s["battery"])?.let { lines.add("Battery: $it") }
+            wifiText(s["wifi"])?.let { lines.add("Wi-Fi: $it") }
+            diskText(s)?.let { lines.add("Disk: $it") }
+            volumeText(s["volume"])?.let { lines.add("Volume: $it") }
+            uptimeText(s)?.let { lines.add("Uptime: $it") }
+            timeText(s["time"])?.let { lines.add("Mac time: $it") }
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun formatNumber(n: Number): String {
+        val d = n.toDouble()
+        return if (d == d.toLong().toDouble()) d.toLong().toString()
+               else String.format(Locale.US, "%.1f", d)
+    }
+
+    private fun asDouble(v: Any?): Double? = when (v) {
+        is Number -> v.toDouble()
+        is String -> v.trim().toDoubleOrNull()
+        else -> null
+    }
+
+    private fun batteryText(v: Any?): String? {
+        asDouble(v)?.let { return "${formatNumber(it)}%" }
+        val raw = v.asStr()?.trim() ?: return null
+        // pmset line: "-InternalBattery-0 (id=…) 85%; discharging; 4:12 …"
+        val m = Regex("""(\d{1,3})%\s*;\s*([^;]+)""").find(raw)
+        if (m != null) return "${m.groupValues[1]}% (${m.groupValues[2].trim()})"
+        Regex("""(\d{1,3})%""").find(raw)?.let { return "${it.groupValues[1]}%" }
+        return raw.take(80)
+    }
+
+    private fun wifiText(v: Any?): String? {
+        val raw = v.asStr()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (raw.contains("not associated", true) ||
+            raw.contains("not connected", true)) return "not connected"
+        return raw.removePrefix("Current Wi-Fi Network:").trim()
+            .takeIf { it.isNotEmpty() }?.take(60)
+    }
+
+    private fun diskText(s: Map<String, Any?>): String? {
+        val free = asDouble(s["diskFreeGB"]) ?: return null
+        val total = asDouble(s["diskTotalGB"])
+        return if (total != null && total > 0)
+            "${formatNumber(free)} GB free of ${formatNumber(total)} GB"
+        else "${formatNumber(free)} GB free"
+    }
+
+    private fun volumeText(v: Any?): String? =
+        asDouble(v)?.let { "${formatNumber(it)}%" }
+
+    private fun uptimeText(s: Map<String, Any?>): String? {
+        s["uptime"].asStr()?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            // "10:23 up 3 days, 4:12, 2 users, load averages: …" — keep
+            // the up part, drop clock/users/load noise for the watch.
+            var t = raw
+            val upAt = t.indexOf(" up ")
+            if (upAt >= 0) t = t.substring(upAt + 4)
+            val loadAt = t.indexOf("load average")
+            if (loadAt >= 0) t = t.substring(0, loadAt)
+            t = t.trim().trimEnd(',').trim()
+            val users = Regex(""",\s*\d+\s+users?$""").find(t)
+            if (users != null) t = t.substring(0, users.range.first).trim()
+            return t.take(60).takeIf { it.isNotEmpty() }
+        }
+        val secs = asDouble(s["uptimeSeconds"])?.toLong() ?: return null
+        val days = secs / 86_400
+        val hours = (secs % 86_400) / 3_600
+        val mins = (secs % 3_600) / 60
+        return when {
+            days > 0 -> "${days}d ${hours}h"
+            hours > 0 -> "${hours}h ${mins}m"
+            else -> "${mins}m"
+        }
+    }
+
+    private fun timeText(v: Any?): String? {
+        val raw = v.asStr()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        // RFC3339 "2026-12-13T20:16:52-05:00" -> "20:16"
+        val m = Regex("""T(\d{2}:\d{2})""").find(raw)
+        return m?.groupValues?.get(1) ?: raw.take(40)
+    }
+}
+
+/**
+ * Blocking client for one CybermanMac agent. Call off the UI thread.
+ * [execute] never throws: every failure comes back as MacResult.Text
+ * with a plain-language reason.
+ */
+class MacClient(private val host: String,
+                private val port: Int,
+                private val token: String) {
+
+    fun execute(action: MacCommandParser.MacAction): MacResult {
+        // Help/invalid never touch the network or need setup.
+        when (action) {
+            is MacCommandParser.MacAction.Help ->
+                return MacResult.Text(MacCommandParser.USAGE)
+            is MacCommandParser.MacAction.Invalid ->
+                return MacResult.Text(action.message)
+            else -> Unit
+        }
+        if (host.isBlank() || MacHttp.baseUrl(host, port).isEmpty())
+            return MacResult.Text(
+                "🖥️ Mac isn't set up yet. Open CybermanWatch on your " +
+                    "phone and enter your Mac's address (IP or hostname) " +
+                    "and the CybermanMac pairing token.")
+        if (port !in 1..65535)
+            return MacResult.Text(
+                "🖥️ Mac port $port isn't valid (1–65535). Check the Mac " +
+                    "settings in CybermanWatch (agent default is 8765).")
+        if (token.isBlank())
+            return MacResult.Text(
+                "🖥️ No Mac pairing token saved. Open CybermanWatch on " +
+                    "your phone and enter the token shown by the " +
+                    "CybermanMac agent on your Mac.")
+
+        return try {
+            when (action) {
+                is MacCommandParser.MacAction.Status -> doStatus()
+                is MacCommandParser.MacAction.Lock -> doPower("lock")
+                is MacCommandParser.MacAction.Sleep -> doPower("sleep")
+                is MacCommandParser.MacAction.Wake -> doPower("wake")
+                is MacCommandParser.MacAction.Screenshot -> doScreenshot()
+                is MacCommandParser.MacAction.Say -> doSay(action.text)
+                is MacCommandParser.MacAction.Open -> doOpen(action.target)
+                else -> MacResult.Text(MacCommandParser.USAGE) // unreachable
+            }
+        } catch (e: UnknownHostException) {
+            unreachable("that hostname didn't resolve")
+        } catch (e: ConnectException) {
+            unreachable(null)
+        } catch (e: NoRouteToHostException) {
+            unreachable(null)
+        } catch (e: SocketTimeoutException) {
+            // Sleep can drop the reply as the Mac goes down; say so
+            // instead of claiming it failed.
+            if (action is MacCommandParser.MacAction.Sleep) sleepUnconfirmed()
+            else unreachable("timed out waiting for the agent")
+        } catch (e: SocketException) {
+            if (action is MacCommandParser.MacAction.Sleep) sleepUnconfirmed()
+            else unreachable(null)
+        } catch (e: IOException) {
+            MacResult.Text(
+                "🖥️ Mac request to ${where()} failed " +
+                    "(${e.javaClass.simpleName}" +
+                    (e.message?.takeIf { it.isNotBlank() }
+                        ?.let { ": ${it.take(120)}" } ?: "") +
+                    "). Same Wi-Fi? Agent running?")
+        } catch (e: Exception) {
+            MacResult.Text(
+                "🖥️ Mac command failed (${e.javaClass.simpleName}). " +
+                    "Check the Mac address/token in CybermanWatch.")
+        }
+    }
+
+    private fun where(): String = MacHttp.displayHostPort(host, port)
+
+    private fun unreachable(why: String?): MacResult.Text = MacResult.Text(
+        "🖥️ Mac unreachable at ${where()} — same Wi-Fi? Is the " +
+            "CybermanMac agent running on the Mac?" +
+            (why?.let { " ($it)" } ?: ""))
+
+    private fun sleepUnconfirmed(): MacResult.Text = MacResult.Text(
+        "😴 Sleep command sent to ${where()}, but no confirmation came " +
+            "back — the Mac may already be asleep.")
+
+    // ------------------------------------------------------------ actions
+
+    private fun doStatus(): MacResult {
+        val ping = fetchJson("/api/ping")
+        if (ping.map == null) {
+            // A very old/newer agent might lack /api/ping but still
+            // answer /api/status; try it before giving up on a 404 or
+            // an unreadable ping reply. Auth errors are final.
+            if (ping.code == 404 || ping.malformed) {
+                val statusOnly = fetchJson("/api/status")
+                if (statusOnly.map != null)
+                    return MacResult.Text(
+                        MacHttp.summarizeStatus(null, statusOnly.map))
+            }
+            return MacResult.Text(ping.errorText(host, port))
+        }
+        val status = fetchJson("/api/status")
+        val summary = MacHttp.summarizeStatus(ping.map, status.map)
+        return if (status.map != null) MacResult.Text(summary)
+        else MacResult.Text(
+            summary + "\n(status details unavailable — " +
+                (if (status.malformed) "unreadable reply"
+                 else "HTTP ${status.code}") + ")")
+    }
+
+    private fun doPower(powerAction: String): MacResult {
+        val resp = postJson("/api/power", linkedMapOf("action" to powerAction))
+        resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        val head = when (powerAction) {
+            "lock" -> "🔒 Mac locked."
+            "sleep" -> "😴 Mac going to sleep."
+            "wake" -> "☀️ Wake sent to your Mac."
+            else -> "🖥️ Mac: $powerAction done."
+        }
+        val note = resp.map["note"].asStr()?.trim()
+        return MacResult.Text(
+            if (note.isNullOrEmpty()) head else "$head\nNote: $note")
+    }
+
+    private fun doSay(text: String): MacResult {
+        val resp = postJson("/api/say", linkedMapOf("text" to text))
+        resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        val echo = if (text.length > 120) text.take(117) + "…" else text
+        return MacResult.Text("🗣️ Mac said: \"$echo\"")
+    }
+
+    private fun doOpen(target: String): MacResult {
+        val lower = target.lowercase(Locale.US)
+        val isUrl = lower.startsWith("http://") || lower.startsWith("https://")
+        // Bare domain ("example.com") almost certainly means a web page,
+        // not an app literally named that; the agent only opens http(s).
+        val looksLikeDomain = !isUrl && !target.contains(' ') &&
+            target.matches(Regex("""[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?""")) &&
+            target.substringBefore('/').substringAfterLast('.')
+                .matches(Regex("""[A-Za-z]{2,}"""))
+        val body = when {
+            isUrl -> linkedMapOf<String, Any?>("url" to target)
+            looksLikeDomain ->
+                linkedMapOf<String, Any?>("url" to "https://$target")
+            else -> linkedMapOf<String, Any?>("app" to target)
+        }
+        val resp = postJson("/api/open", body)
+        resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        val what = body["url"].asStr() ?: target
+        return MacResult.Text("🖥️ Opening $what on your Mac.")
+    }
+
+    private fun doScreenshot(): MacResult {
+        val resp = request("GET", "/api/screenshot?w=1280", null,
+            READ_TIMEOUT_SCREENSHOT_MS, MAX_SCREENSHOT_BYTES)
+        if (resp.code !in 200..299)
+            return MacResult.Text(MacHttp.errorMessage(
+                resp.code, String(resp.bytes, Charsets.UTF_8), host, port))
+        val bytes = resp.bytes
+        val isJpeg = bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        if (!isJpeg || bytes.size < MIN_SCREENSHOT_BYTES) {
+            // 200 but not a real JPEG: maybe a JSON error in disguise.
+            val asText = String(bytes, Charsets.UTF_8)
+            val server = MacHttp.serverError(asText)
+            return MacResult.Text(
+                "🖥️ Mac screenshot failed — the agent at ${where()} sent " +
+                    "${bytes.size} bytes that aren't a JPEG image" +
+                    (server?.let { ". Agent said: $it" } ?: ".") +
+                    " Check Screen Recording permission for the agent " +
+                    "on the Mac.")
+        }
+        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        return MacResult.Photo(bytes, "🖥️ Mac screenshot — ${where()}, $time")
+    }
+
+    // --------------------------------------------------------------- HTTP
+
+    private class JsonReply(val code: Int, val map: Map<String, Any?>?,
+                            val bodyText: String, val malformed: Boolean,
+                            val okFalse: Boolean = false) {
+        fun errorText(host: String, port: Int): String = when {
+            malformed ->
+                "🖥️ Mac agent at ${MacHttp.displayHostPort(host, port)} " +
+                    "sent a reply I couldn't read (malformed JSON). The " +
+                    "agent version may differ from what CybermanWatch " +
+                    "expects — check for a CybermanMac update."
+            okFalse ->
+                MacHttp.errorMessage(
+                    if (code in 200..299) 500 else code, bodyText, host, port)
+            else -> MacHttp.errorMessage(code, bodyText, host, port)
+        }
+    }
+
+    private fun fetchJson(path: String): JsonReply =
+        jsonReply(request("GET", path, null, READ_TIMEOUT_MS, MAX_JSON_BYTES))
+
+    private fun postJson(path: String, body: Map<String, Any?>): JsonReply =
+        jsonReply(request("POST", path, MiniJson.stringify(body),
+            READ_TIMEOUT_MS, MAX_JSON_BYTES))
+
+    private fun jsonReply(resp: RawReply): JsonReply {
+        val text = String(resp.bytes, Charsets.UTF_8)
+        if (resp.code !in 200..299) return JsonReply(resp.code, null, text, false)
+        val map = try {
+            MiniJson.parse(text).asMap()
+        } catch (e: Exception) {
+            null
+        }
+        if (map == null) return JsonReply(resp.code, null, text, true)
+        // Tolerate a missing "ok" (version drift); honor explicit false.
+        if (map["ok"] == false)
+            return JsonReply(resp.code, null, text, false, okFalse = true)
+        return JsonReply(resp.code, map, text, false)
+    }
+
+    private class RawReply(val code: Int, val bytes: ByteArray)
+
+    private fun request(method: String, path: String, jsonBody: String?,
+                        readTimeoutMs: Int, maxBytes: Int): RawReply {
+        val url = URL(MacHttp.baseUrl(host, port) + path)
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = readTimeoutMs
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.setRequestProperty("Authorization", "Bearer ${token.trim()}")
+            conn.setRequestProperty("Accept", "application/json, image/jpeg")
+            conn.setRequestProperty("User-Agent", "CybermanWatch")
+            if (jsonBody != null) {
+                val payload = jsonBody.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty(
+                    "Content-Type", "application/json; charset=utf-8")
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.outputStream.use { it.write(payload) }
+            }
+            val code = conn.responseCode
+            // -1 means whatever answered on that port isn't speaking
+            // HTTP (wrong device/service), not an agent reply.
+            if (code < 1)
+                throw IOException("invalid HTTP response — is that " +
+                    "really the CybermanMac agent?")
+            val stream = if (code in 200..299) conn.inputStream
+                         else conn.errorStream
+            val bytes = stream?.use { input ->
+                val buf = ByteArray(16 * 1024)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes)
+                        throw IOException("reply too large (>${maxBytes} bytes)")
+                }
+                out.toByteArray()
+            } ?: ByteArray(0)
+            return RawReply(code, bytes)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        private const val CONNECT_TIMEOUT_MS = 4_000
+        private const val READ_TIMEOUT_MS = 8_000
+        private const val READ_TIMEOUT_SCREENSHOT_MS = 20_000
+        private const val MAX_JSON_BYTES = 1_000_000
+        private const val MAX_SCREENSHOT_BYTES = 25_000_000
+        /** A real 1280px-wide JPEG is far bigger; smaller means junk. */
+        private const val MIN_SCREENSHOT_BYTES = 1_024
+    }
+}
