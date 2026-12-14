@@ -19,8 +19,17 @@ class TelegramApi(private val token: String) {
         val text: String?,
         val callbackData: String?,
         val callbackQueryId: String?,
-        val messageId: Long = 0
+        val messageId: Long = 0,
+        val dateSec: Long = 0,
+        val fromId: Long = 0,
+        val chatType: String = ""
     )
+
+    /** Last Telegram API error (code + description, never the token). */
+    @Volatile var lastError: String? = null
+        private set
+    @Volatile var retryAfterSec: Long? = null
+        private set
 
     fun sendMessage(
         chatId: Long, text: String,
@@ -74,8 +83,16 @@ class TelegramApi(private val token: String) {
             val cb = u.optJSONObject("callback_query")
             when {
                 msg != null -> {
-                    val chatId = msg.optJSONObject("chat")?.optLong("id", 0) ?: 0
-                    updates.add(Update(updateId, chatId, msg.optString("text").ifEmpty { null }, null, null, msg.optLong("message_id", 0)))
+                    val chat = msg.optJSONObject("chat")
+                    val chatId = chat?.optLong("id", 0) ?: 0
+                    updates.add(Update(
+                        updateId, chatId,
+                        msg.optString("text").ifEmpty { null }, null, null,
+                        msg.optLong("message_id", 0),
+                        dateSec = msg.optLong("date", 0),
+                        fromId = msg.optJSONObject("from")?.optLong("id", 0) ?: 0,
+                        chatType = chat?.optString("type") ?: ""
+                    ))
                 }
                 cb != null -> {
                     val chatId = cb.optJSONObject("message")
@@ -84,7 +101,11 @@ class TelegramApi(private val token: String) {
                         Update(
                             updateId, chatId, null,
                             cb.optString("data").ifEmpty { null }, cb.optString("id").ifEmpty { null },
-                            cb.optJSONObject("message")?.optLong("message_id", 0) ?: 0
+                            cb.optJSONObject("message")?.optLong("message_id", 0) ?: 0,
+                            dateSec = cb.optJSONObject("message")?.optLong("date", 0) ?: 0,
+                            fromId = cb.optJSONObject("from")?.optLong("id", 0) ?: 0,
+                            chatType = cb.optJSONObject("message")
+                                ?.optJSONObject("chat")?.optString("type") ?: ""
                         )
                     )
                 }
@@ -92,23 +113,6 @@ class TelegramApi(private val token: String) {
             }
         }
         return updates
-    }
-
-    /** Used by "Detect chat ID": most recent private-chat sender, or null. */
-    fun detectChatId(): Long? {
-        val json = get("getUpdates?timeout=0", readTimeoutMs = 15_000) ?: return null
-        if (!json.optBoolean("ok", false)) return null
-        val result = json.optJSONArray("result") ?: return null
-        var found: Long? = null
-        for (i in 0 until result.length()) {
-            val msg = result.optJSONObject(i)?.optJSONObject("message") ?: continue
-            val chat = msg.optJSONObject("chat") ?: continue
-            if (chat.optString("type") == "private") {
-                val id = chat.optLong("id", 0)
-                if (id != 0L) found = id
-            }
-        }
-        return found
     }
 
     fun getMe(): String? {
@@ -156,7 +160,27 @@ class TelegramApi(private val token: String) {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return null
-            if (code !in 200..299) null else JSONObject(text)
+            if (code !in 200..299) {
+                // Surface Telegram's error (401 bad token, 409 another
+                // poller, 429 rate limit) instead of failing silently.
+                // The body never contains our token.
+                try {
+                    val err = JSONObject(text)
+                    val desc = err.optString("description", "HTTP $code")
+                    lastError = "Telegram error $code: $desc"
+                    val ra = err.optJSONObject("parameters")
+                        ?.optLong("retry_after", 0) ?: 0
+                    retryAfterSec = if (ra > 0) ra else null
+                } catch (e: Exception) {
+                    lastError = "Telegram HTTP $code"
+                    retryAfterSec = null
+                }
+                null
+            } else {
+                lastError = null
+                retryAfterSec = null
+                JSONObject(text)
+            }
         } catch (e: Exception) {
             null
         } finally {

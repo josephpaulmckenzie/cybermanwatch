@@ -4,12 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import java.security.KeyStore
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Settings storage. The bot token is encrypted with an AndroidKeyStore
@@ -19,11 +16,24 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.getSharedPreferences("spark_bridge", Context.MODE_PRIVATE)
 
+    /**
+     * Decrypts on read; returns "" when unset OR unreadable. If a stored
+     * secret exists but cannot be decrypted (corrupt data, invalidated
+     * Keystore key), [lastSecretError] says so — the ciphertext is left
+     * untouched on disk rather than silently wiped.
+     */
+    @Volatile var lastSecretError: String? = null
+        private set
+
     var botToken: String
-        get() = decrypt(sp.getString(KEY_TOKEN, null))
+        get() = readSecret(KEY_TOKEN)
         set(value) {
-            sp.edit().putString(KEY_TOKEN, encrypt(value.trim())).apply()
+            check(saveSecret(KEY_TOKEN, value.trim())) {
+                "Could not encrypt the bot token; it was NOT saved."
+            }
         }
+
+    fun hasStoredToken(): Boolean = !sp.getString(KEY_TOKEN, null).isNullOrEmpty()
 
     var chatId: Long
         get() = sp.getLong(KEY_CHAT_ID, 0L)
@@ -35,7 +45,9 @@ class Prefs(context: Context) {
 
     var updateOffset: Long
         get() = sp.getLong(KEY_OFFSET, 0L)
-        set(value) = sp.edit().putLong(KEY_OFFSET, value).apply()
+        // commit(), not apply(): the offset is the duplicate-execution
+        // guard, so it must reach disk before the command runs.
+        set(value) { sp.edit().putLong(KEY_OFFSET, value).commit() }
 
     /** Packages the user explicitly turned OFF in the filter UI. */
     var deniedPackages: Set<String>
@@ -58,18 +70,22 @@ class Prefs(context: Context) {
     // --- AiDot (email + password encrypted like the bot token) ---
 
     var aidotEmail: String
-        get() = decrypt(sp.getString(KEY_AIDOT_EMAIL, null))
+        get() = readSecret(KEY_AIDOT_EMAIL)
         set(value) {
             // Changing the account invalidates the cached session/bulbs.
             if (value.trim() != aidotEmail) clearAiDotCache()
-            sp.edit().putString(KEY_AIDOT_EMAIL, encrypt(value.trim())).apply()
+            check(saveSecret(KEY_AIDOT_EMAIL, value.trim())) {
+                "Could not encrypt the AiDot email; it was NOT saved."
+            }
         }
 
     var aidotPassword: String
-        get() = decrypt(sp.getString(KEY_AIDOT_PASSWORD, null))
+        get() = readSecret(KEY_AIDOT_PASSWORD)
         set(value) {
             if (value != aidotPassword) clearAiDotCache()
-            sp.edit().putString(KEY_AIDOT_PASSWORD, encrypt(value)).apply()
+            check(saveSecret(KEY_AIDOT_PASSWORD, value)) {
+                "Could not encrypt the AiDot password; it was NOT saved."
+            }
         }
 
     /**
@@ -78,8 +94,12 @@ class Prefs(context: Context) {
      * cloud login/list fetch and talk straight to the bulb.
      */
     var aidotCacheJson: String
-        get() = decrypt(sp.getString(KEY_AIDOT_CACHE, null))
-        set(value) { sp.edit().putString(KEY_AIDOT_CACHE, encrypt(value)).apply() }
+        get() = readSecret(KEY_AIDOT_CACHE)
+        set(value) {
+            // Cache is re-fetchable, so a failed save just drops the cache
+            // (never plaintext, never a false "saved" for credentials).
+            if (!saveSecret(KEY_AIDOT_CACHE, value)) clearAiDotCache()
+        }
 
     fun clearAiDotCache() {
         sp.edit().remove(KEY_AIDOT_CACHE).apply()
@@ -94,9 +114,44 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_AIDOT_TERMINAL, "") ?: ""
         set(value) = sp.edit().putString(KEY_AIDOT_TERMINAL, value).apply()
 
-    // --- AES-GCM via AndroidKeyStore ---
+    // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
-    private fun key(): SecretKey {
+    /**
+     * Encrypts then persists with commit(). Returns true only if both
+     * succeeded. On failure the previous stored value is left intact.
+     */
+    private fun saveSecret(key: String, plain: String): Boolean {
+        val encrypted = try {
+            SecretBox.encrypt(key(), plain)
+        } catch (e: Exception) {
+            lastSecretError = "encryption failed (${e.javaClass.simpleName})"
+            return false
+        }
+        val ok = sp.edit().putString(key, encrypted).commit()
+        if (ok) lastSecretError = null
+        else lastSecretError = "could not persist encrypted secret"
+        return ok
+    }
+
+    private fun readSecret(key: String): String {
+        val stored = sp.getString(key, null)
+        if (stored.isNullOrEmpty()) return ""
+        return try {
+            val plain = SecretBox.decrypt(key(), stored)
+            lastSecretError = null
+            plain
+        } catch (e: Exception) {
+            // Corrupt ciphertext or missing/invalidated Keystore key.
+            // Report it; do not wipe the stored value.
+            lastSecretError = "stored secret could not be decrypted " +
+                "(${e.javaClass.simpleName}); re-enter it in settings"
+            ""
+        }
+    }
+
+    private fun key(): SecretKey = synchronized(KEY_LOCK) { keyLocked() }
+
+    private fun keyLocked(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -113,36 +168,10 @@ class Prefs(context: Context) {
         return gen.generateKey()
     }
 
-    private fun encrypt(plain: String): String {
-        if (plain.isEmpty()) return ""
-        return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            val iv = cipher.iv
-            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-            Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-                Base64.encodeToString(ct, Base64.NO_WRAP)
-        } catch (e: Exception) {
-            "" // fail closed rather than storing plaintext
-        }
-    }
-
-    private fun decrypt(stored: String?): String {
-        if (stored.isNullOrEmpty() || !stored.contains(":")) return ""
-        return try {
-            val (ivB64, ctB64) = stored.split(":", limit = 2)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                Cipher.DECRYPT_MODE, key(),
-                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP))
-            )
-            String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
-        } catch (e: Exception) {
-            ""
-        }
-    }
-
     companion object {
+        // Serializes lazy Keystore key generation across threads so two
+        // first-run callers can't generate competing keys.
+        private val KEY_LOCK = Any()
         private const val KEY_ALIAS = "spark_bridge_token_key"
         private const val KEY_TOKEN = "bot_token_enc"
         private const val KEY_CHAT_ID = "chat_id"

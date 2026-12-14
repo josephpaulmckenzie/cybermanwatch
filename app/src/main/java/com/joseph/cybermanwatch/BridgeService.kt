@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import kotlin.concurrent.thread
 
 /**
@@ -21,6 +20,9 @@ import kotlin.concurrent.thread
 class BridgeService : Service() {
 
     @Volatile private var running = false
+    // Generation guard: a stopped instance's worker must not execute
+    // commands after a new instance starts (stop->start overlap).
+    @Volatile private var generation = 0
     private var worker: Thread? = null
     private lateinit var handler: CommandHandler
 
@@ -40,10 +42,19 @@ class BridgeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundWithNotification()
+        try {
+            startForegroundWithNotification()
+        } catch (e: Exception) {
+            android.util.Log.e("CybermanWatch", "startForeground failed", e)
+            isRunning = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!running) {
             running = true
-            worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop() }
+            isRunning = true
+            val gen = ++generation
+            worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop(gen) }
             // Register the bot command list (fire-and-forget) so clients
             // with a command menu offer taps.
             thread(name = "set-commands", isDaemon = true) {
@@ -63,13 +74,16 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         running = false
+        isRunning = false
+        generation++
         worker?.interrupt()
+        try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
     }
 
-    private fun pollLoop() {
+    private fun pollLoop(gen: Int) {
         var backoffMs = 2_000L
-        while (running) {
+        while (running && gen == generation) {
             try {
                 val prefs = Prefs(this)
                 if (!prefs.isConfigured() || !prefs.serviceEnabled) {
@@ -79,29 +93,48 @@ class BridgeService : Service() {
                 val api = TelegramApi(prefs.botToken)
                 val updates = api.getUpdates(prefs.updateOffset, timeoutSec = 25)
                 if (updates == null) {
+                    lastPollError = api.lastError
+                    if (api.lastError != null) {
+                        android.util.Log.w("CybermanWatch", api.lastError!!)
+                    }
                     sleepQuietly(backoffMs)
-                    backoffMs = minOf(backoffMs * 2, 60_000)
+                    backoffMs = PollPolicy.nextBackoffMs(backoffMs, api.retryAfterSec)
                     continue
                 }
+                lastPollError = null
                 backoffMs = 2_000
                 for (update in updates) {
-                    if (update.updateId >= prefs.updateOffset) {
-                        prefs.updateOffset = update.updateId + 1
+                    if (!running || gen != generation) break
+                    // Duplicate/redelivered update: never re-execute.
+                    if (PollPolicy.isDuplicate(update.updateId, prefs.updateOffset)) {
+                        continue
                     }
+                    // Persist offset (commit) BEFORE executing: a crash
+                    // mid-command loses that command rather than replaying
+                    // it (double ring/toggle) after restart.
+                    prefs.updateOffset = update.updateId + 1
                     handleUpdate(api, prefs, update)
                 }
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) {
                 sleepQuietly(backoffMs)
-                backoffMs = minOf(backoffMs * 2, 60_000)
+                backoffMs = PollPolicy.nextBackoffMs(backoffMs)
             }
         }
     }
 
     private fun handleUpdate(api: TelegramApi, prefs: Prefs, update: TelegramApi.Update) {
-        // SECURITY: only Joseph's configured chat may control the phone.
-        if (update.chatId != prefs.chatId || prefs.chatId == 0L) return
+        // SECURITY: only Joseph's configured chat may control the phone
+        // (messages and inline-button callbacks alike).
+        if (!PollPolicy.isAuthorized(update.chatId, update.fromId, prefs.chatId)) return
+
+        // Stale queued commands (sent while the bridge was off; Telegram
+        // holds updates ~24h) must not execute on resume. Callbacks are
+        // exempt: their date is the menu message's, and tapping is live.
+        if (update.callbackData == null &&
+            PollPolicy.isStale(update.dateSec, System.currentTimeMillis() / 1000)
+        ) return
 
         // Inline-button taps (phone Telegram; Mercury doesn't render
         // them): navigate or run the mapped typed command, editing the
@@ -288,6 +321,12 @@ class BridgeService : Service() {
     }
 
     companion object {
+        /** Actual service state (not the preference) for honest UI. */
+        @Volatile var isRunning: Boolean = false
+            private set
+        @Volatile var lastPollError: String? = null
+            private set
+
         private const val MENU_TTL_MS = 15 * 60 * 1000L
         private const val CHANNEL_ID = "spark_bridge"
         private const val NOTIF_ID = 1001

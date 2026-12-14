@@ -818,7 +818,14 @@ class AiDotClient(private val context: Context, private val prefs: Prefs) {
         if (code in 200..299) return MiniJson.parse(text)
         val errCode = try { MiniJson.parse(text).asMap()?.get("code").asInt() }
                       catch (e: Exception) { null }
-        if (!retried && errCode == 21026 && refresh()) return getJson(path, true)
+        if (!retried && errCode == 21026) {
+            // Refresh token dead/expired: fall back to full login with the
+            // stored credentials instead of failing permanently.
+            if (refresh()) return getJson(path, true)
+            accessToken = null
+            login()
+            return getJson(path, true)
+        }
         if (!retried && (errCode in listOf(21025, 21027, 21041) || code == 401)) {
             accessToken = null
             login()
@@ -843,8 +850,9 @@ class AiDotClient(private val context: Context, private val prefs: Prefs) {
                 AiDotBulb.fromCloud(dev)?.let { bulbs.add(it) }
             }
         }
-        if (bulbs.isNotEmpty()) saveCache(bulbs)
-        return bulbs
+        val deduped = bulbs.distinctBy { it.id }
+        if (deduped.isNotEmpty()) saveCache(deduped)
+        return deduped
     }
 
     // ---- local ----
@@ -947,6 +955,10 @@ class AiDotController(private val context: Context) {
                 refreshInBackground(context)
 
             var targets = selectTargets(all, prefs)
+            if (targets.isEmpty())
+                return "💡 None of your selected bulbs were found. " +
+                    "Open CybermanWatch and re-check the bulb selection " +
+                    "(or clear it to control all bulbs)."
             var results = runTargets(client, targets, intent)
 
             // Cached local key refused (rotated?): refresh from cloud
@@ -978,8 +990,10 @@ class AiDotController(private val context: Context) {
 
     private fun selectTargets(all: List<AiDotBulb>, prefs: Prefs): List<AiDotBulb> {
         val selected = prefs.aidotSelectedBulbIds
+        // Explicit selection that matches nothing must NOT silently
+        // widen to all bulbs; caller reports it.
         return if (selected.isEmpty()) all
-               else all.filter { it.id in selected }.ifEmpty { all }
+               else all.filter { it.id in selected }
     }
 
     /** All target bulbs in parallel; offline ones don't delay the rest. */

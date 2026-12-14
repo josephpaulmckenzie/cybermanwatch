@@ -32,9 +32,18 @@ class MainActivity : Activity() {
     private lateinit var aidotPasswordField: EditText
     private lateinit var aidotStatusLabel: TextView
     private lateinit var aidotBulbList: LinearLayout
+    private lateinit var pairingLabel: TextView
+    private val pairing = PairingManager()
+    @Volatile private var pairingActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Settings screen shows decrypted token/password fields; keep it
+        // out of screenshots and screen recordings.
+        window.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE
+        )
         prefs = Prefs(this)
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -89,18 +98,25 @@ class MainActivity : Activity() {
         }
         root.addView(tokenField)
 
-        root.addView(label("Step 2 — Find your chat ID", 18f, bold = true))
+        root.addView(label("Step 2 — Pair your chat (secure)", 18f, bold = true))
         root.addView(label(
-            "Open your new bot in Telegram and send it any message (e.g. 'hi'). " +
-                "Then tap Detect below."
+            "Tap Pair below. The app shows a one-time code — send that exact " +
+                "code to your bot in Telegram within 5 minutes. Only the chat " +
+                "that sends the code gets paired, so nobody else who messages " +
+                "your bot can take it over. Already paired? You don't need to " +
+                "pair again after updating."
         ))
         chatIdField = EditText(this).apply {
-            hint = "Chat ID (numbers)"
+            hint = "Paired chat ID (set by pairing)"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            isEnabled = false
             if (prefs.chatId != 0L) setText(prefs.chatId.toString())
         }
         root.addView(chatIdField)
-        root.addView(button("Detect chat ID") { detectChatId() })
+        pairingLabel = label("")
+        root.addView(pairingLabel)
+        root.addView(button("Pair my chat") { startPairing() })
+        root.addView(button("Cancel pairing") { cancelPairing() })
         root.addView(button("Save settings") { saveSettings() })
         root.addView(button("Send test message") { sendTest() })
 
@@ -231,52 +247,145 @@ class MainActivity : Activity() {
 
     private fun saveSettings(): Boolean {
         val token = tokenField.text.toString().trim()
-        val chatId = chatIdField.text.toString().trim().toLongOrNull() ?: 0L
         if (token.isBlank()) {
             toast("Paste your bot token first.")
             return false
         }
-        prefs.botToken = token
-        prefs.chatId = chatId
-        toast("Saved.")
-        refreshStatus()
-        return true
+        return try {
+            val tokenChanged = token != prefs.botToken
+            prefs.botToken = token
+            if (tokenChanged) {
+                // A new bot's update IDs restart low; polling with the old
+                // offset would silently swallow commands.
+                prefs.updateOffset = 0
+            }
+            toast("Saved.")
+            refreshStatus()
+            true
+        } catch (e: Exception) {
+            toast("⚠️ Token NOT saved: ${e.message}")
+            false
+        }
     }
 
-    private fun detectChatId() {
+    /**
+     * Secure pairing: show a one-time code, poll the bot until the user
+     * sends that exact code from a private chat, then authorize ONLY
+     * that chat. The bridge is paused while pairing so two pollers don't
+     * fight over getUpdates (Telegram 409), and restarted afterwards if
+     * it was on. Existing pairing is kept unless a new one succeeds.
+     */
+    private fun startPairing() {
         val token = tokenField.text.toString().trim()
         if (token.isBlank()) {
             toast("Paste your bot token first.")
             return
         }
-        toast("Checking…")
+        if (pairingActive) {
+            toast("Pairing already in progress — send the code to your bot.")
+            return
+        }
+        if (!saveSettings()) return
+        val code = pairing.start()
+        pairingActive = true
+        pairingLabel.text = "Pairing code: $code\n" +
+            "Send that exact code to your bot in Telegram within 5 minutes."
+        val wasEnabled = prefs.serviceEnabled
+        if (wasEnabled) BridgeService.stop(this)
         thread {
             val api = TelegramApi(token)
             val username = api.getMe()
-            val chatId = api.detectChatId()
-            runOnUiThread {
-                when {
-                    username == null ->
-                        toast("Token didn't work. Double-check it with BotFather.")
-                    chatId == null ->
-                        toast("Bot @$username is alive, but no message found. " +
-                            "Send your bot a message in Telegram, then tap Detect again.")
-                    else -> {
-                        chatIdField.setText(chatId.toString())
-                        prefs.botToken = token
-                        prefs.chatId = chatId
-                        toast("Found you! Chat ID saved for bot @$username.")
-                        refreshStatus()
+            if (username == null) {
+                runOnUiThread {
+                    pairingLabel.text = "⚠️ Token didn't work. Double-check it with BotFather."
+                }
+                finishPairing(wasEnabled)
+                return@thread
+            }
+            var offset = prefs.updateOffset
+            while (pairingActive && pairing.isPending()) {
+                val updates = api.getUpdates(offset, timeoutSec = 10)
+                if (updates == null) {
+                    Thread.sleep(2_000)
+                    continue
+                }
+                for (update in updates) {
+                    if (update.updateId >= offset) offset = update.updateId + 1
+                    val text = update.text ?: continue
+                    // Only private chats can pair, and only the sender
+                    // themselves (from.id == chat.id in a private chat).
+                    if (update.chatType != "private") continue
+                    if (update.fromId != 0L && update.fromId != update.chatId) continue
+                    if (!PairingManager.looksLikeCode(text)) continue
+                    when (pairing.tryPair(text)) {
+                        PairingManager.Result.SUCCESS -> {
+                            prefs.chatId = update.chatId
+                            prefs.updateOffset = offset
+                            runOnUiThread {
+                                chatIdField.setText(update.chatId.toString())
+                                pairingLabel.text =
+                                    "✅ Paired! Chat ${update.chatId} is authorized " +
+                                        "for bot @$username."
+                                toast("Paired!")
+                                refreshStatus()
+                            }
+                            finishPairing(wasEnabled)
+                            return@thread
+                        }
+                        PairingManager.Result.TOO_MANY_ATTEMPTS -> {
+                            runOnUiThread {
+                                pairingLabel.text = "⚠️ Too many wrong codes. " +
+                                    "Pairing cancelled — tap Pair to try again."
+                            }
+                            finishPairing(wasEnabled)
+                            return@thread
+                        }
+                        PairingManager.Result.EXPIRED -> {
+                            runOnUiThread {
+                                pairingLabel.text = "⌛ Pairing code expired. " +
+                                    "Tap Pair to get a new one."
+                            }
+                            finishPairing(wasEnabled)
+                            return@thread
+                        }
+                        else -> runOnUiThread {
+                            pairingLabel.text = "Pairing code: $code\n" +
+                                "That code didn't match. Send the exact code " +
+                                "above to your bot."
+                        }
                     }
                 }
             }
+            if (pairingActive) {
+                runOnUiThread {
+                    pairingLabel.text = "⌛ Pairing code expired. Tap Pair to get a new one."
+                }
+            }
+            finishPairing(wasEnabled)
+        }
+    }
+
+    private fun cancelPairing() {
+        if (!pairingActive) {
+            toast("No pairing in progress.")
+            return
+        }
+        pairing.cancel()
+        pairingActive = false
+        pairingLabel.text = "Pairing cancelled. Existing pairing (if any) is unchanged."
+    }
+
+    private fun finishPairing(restartBridge: Boolean) {
+        pairingActive = false
+        if (restartBridge && prefs.serviceEnabled) {
+            runOnUiThread { BridgeService.start(this) }
         }
     }
 
     private fun sendTest() {
         if (!saveSettings()) return
         if (prefs.chatId == 0L) {
-            toast("Detect or enter your chat ID first.")
+            toast("Pair your chat first (Step 2).")
             return
         }
         thread {
@@ -299,12 +408,17 @@ class MainActivity : Activity() {
         } else {
             if (!saveSettings()) return
             if (prefs.chatId == 0L) {
-                toast("Detect or enter your chat ID first.")
+                toast("Pair your chat first (Step 2).")
                 return
             }
-            prefs.serviceEnabled = true
-            BridgeService.start(this)
-            toast("Bridge started.")
+            try {
+                BridgeService.start(this)
+                prefs.serviceEnabled = true
+                toast("Bridge started.")
+            } catch (e: Exception) {
+                prefs.serviceEnabled = false
+                toast("⚠️ Bridge failed to start: ${e.javaClass.simpleName}")
+            }
         }
         refreshStatus()
     }
@@ -317,7 +431,19 @@ class MainActivity : Activity() {
         toggleButton.text = if (prefs.serviceEnabled) "Stop bridge" else "Start bridge"
         statusLabel.text = buildString {
             append("Bot configured: ").append(if (prefs.isConfigured()) "yes" else "no").append("\n")
-            append("Bridge running: ").append(if (prefs.serviceEnabled) "yes" else "no").append("\n")
+            append("Bridge running: ").append(
+                when {
+                    BridgeService.isRunning -> "yes"
+                    prefs.serviceEnabled -> "NO — enabled but not running; tap Stop, then Start"
+                    else -> "no"
+                }
+            ).append("\n")
+            BridgeService.lastPollError?.let {
+                append("Telegram: ").append(it).append("\n")
+            }
+            if (prefs.hasStoredToken() && prefs.botToken.isBlank()) {
+                append("⚠️ Stored bot token could not be decrypted — re-enter it above.\n")
+            }
             append("Notification access: ").append(if (listenerOk) "on" else "OFF — grant it above").append("\n")
             append("Battery optimization exempt: ").append(if (batteryOk) "yes" else "no — recommended").append("\n")
             append("DND access: ").append(
@@ -333,11 +459,17 @@ class MainActivity : Activity() {
             toast("Enter your AiDot email and password first.")
             return false
         }
-        prefs.aidotEmail = email
-        prefs.aidotPassword = password
-        aidotStatusLabel.text = "AiDot login saved. Tap 'Find my bulbs' to check it."
-        toast("AiDot login saved (encrypted on this phone).")
-        return true
+        return try {
+            prefs.aidotEmail = email
+            prefs.aidotPassword = password
+            aidotStatusLabel.text = "AiDot login saved. Tap 'Find my bulbs' to check it."
+            toast("AiDot login saved (encrypted on this phone).")
+            true
+        } catch (e: Exception) {
+            aidotStatusLabel.text = "⚠️ AiDot login NOT saved: ${e.message}"
+            toast("⚠️ AiDot login NOT saved.")
+            false
+        }
     }
 
     private fun findBulbs() {

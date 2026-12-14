@@ -209,13 +209,25 @@ class CommandHandler(private val context: Context) {
         return "🧹 Notifications cleared."
     }
 
+    /** Stops ring/flashlight side-effects when the service is destroyed. */
+    fun shutdown() {
+        stopRingInternal()
+        if (torchOn) flashlight(false)
+    }
+
     private fun reply(text: String): String {
         if (text.isBlank()) return "✏️ Usage: reply <your message>"
-        val action = ReplyStore.lastAction
+        val target = ReplyStore.last
             ?: return "✏️ No replyable notification yet. Wait for a message " +
                 "notification, then try again."
-        val inputs = ReplyStore.lastRemoteInputs
-            ?: return "✏️ Last notification has no reply field."
+        if (ReplyPolicy.isExpired(target.postedAtMs, System.currentTimeMillis())) {
+            ReplyStore.clear()
+            return "✏️ That notification is too old to reply to safely. " +
+                "Wait for a fresh one, then try again."
+        }
+        val inputs = target.remoteInputs.filter { it.allowFreeFormInput }
+            .toTypedArray()
+        if (inputs.isEmpty()) return "✏️ Last notification has no reply field."
         return try {
             val intent = Intent()
             val bundle = Bundle()
@@ -223,9 +235,10 @@ class CommandHandler(private val context: Context) {
                 bundle.putCharSequence(input.resultKey, text)
             }
             RemoteInput.addResultsToIntent(inputs, intent, bundle)
-            action.actionIntent.send(context, 0, intent)
-            val who = ReplyStore.lastTitle.ifBlank { ReplyStore.lastAppLabel }
-            "✅ Replied to $who: \"$text\""
+            target.action.actionIntent.send(context, 0, intent)
+            val who = target.title.ifBlank { target.appLabel }
+            // send() only proves dispatch to the app, not delivery.
+            "✅ Reply sent to $who: \"$text\""
         } catch (e: Exception) {
             "⚠️ Reply failed (${e.javaClass.simpleName}). The notification " +
                 "may have expired — wait for a fresh one."
@@ -239,6 +252,7 @@ class CommandHandler(private val context: Context) {
         val listenerOk = BridgeNotificationListener.instance != null
         return buildString {
             append("✅ CybermanWatch is running.\n")
+            BridgeService.lastPollError?.let { append("Telegram: ").append(it).append("\n") }
             append("Notification access: ").append(if (listenerOk) "on" else "OFF").append("\n")
             append("Flashlight: ").append(if (torchOn) "on" else "off").append("\n")
             val prefs = Prefs(context)

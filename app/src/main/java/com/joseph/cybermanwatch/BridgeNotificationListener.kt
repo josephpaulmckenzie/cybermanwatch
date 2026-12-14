@@ -6,19 +6,43 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
-/** Holds the most recent replyable notification so the service can reply to it. */
+/**
+ * Holds the most recent replyable notification so the service can reply
+ * to it. One atomic snapshot (no torn action/title pairs), with the
+ * post time so stale targets expire instead of replying into an old
+ * conversation hours later.
+ */
 object ReplyStore {
-    @Volatile var lastAction: Notification.Action? = null
-    @Volatile var lastRemoteInputs: Array<RemoteInput>? = null
-    @Volatile var lastAppLabel: String = ""
-    @Volatile var lastTitle: String = ""
+    data class Target(
+        val action: Notification.Action,
+        val remoteInputs: Array<RemoteInput>,
+        val appLabel: String,
+        val title: String,
+        val notifKey: String,
+        val postedAtMs: Long
+    )
+
+    @Volatile var last: Target? = null
+        private set
+
+    fun store(target: Target) { last = target }
+    fun clear() { last = null }
+    fun clearIfKey(key: String) { if (last?.notifKey == key) last = null }
 }
 
 class BridgeNotificationListener : NotificationListenerService() {
 
-    private val sender = Executors.newSingleThreadExecutor()
+    // Bounded queue: during a network outage, drop the oldest queued
+    // notifications instead of delivering a huge stale backlog in order.
+    private val sender = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(50),
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
     private val deduper = Deduper()
 
     override fun onListenerConnected() {
@@ -27,6 +51,22 @@ class BridgeNotificationListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         if (instance === this) instance = null
+        ReplyStore.clear()
+        // Ask the system to rebind so a disconnect can self-heal.
+        try {
+            requestRebind(android.content.ComponentName(
+                this, BridgeNotificationListener::class.java))
+        } catch (e: Exception) { }
+    }
+
+    override fun onDestroy() {
+        sender.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        // If the replyable notification goes away, so does the target.
+        sbn.key?.let { ReplyStore.clearIfKey(it) }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -59,7 +99,13 @@ class BridgeNotificationListener : NotificationListenerService() {
             // MessagingStyle: pull the last message.
             val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
             val last = messages?.lastOrNull() as? Bundle
-            text = last?.getCharSequence("text")?.toString()
+            val senderName = last?.getCharSequence("sender")?.toString()
+            val msgText = last?.getCharSequence("text")?.toString()
+            text = when {
+                msgText.isNullOrBlank() -> null
+                senderName.isNullOrBlank() -> msgText
+                else -> "$senderName: $msgText"
+            }
         }
         if (title.isNullOrBlank() && text.isNullOrBlank()) return
 
@@ -74,10 +120,16 @@ class BridgeNotificationListener : NotificationListenerService() {
         n.actions?.firstOrNull { action ->
             action.remoteInputs?.any { it.allowFreeFormInput } == true
         }?.let { action ->
-            ReplyStore.lastAction = action
-            ReplyStore.lastRemoteInputs = action.remoteInputs
-            ReplyStore.lastAppLabel = appLabel
-            ReplyStore.lastTitle = title ?: ""
+            ReplyStore.store(
+                ReplyStore.Target(
+                    action = action,
+                    remoteInputs = action.remoteInputs,
+                    appLabel = appLabel,
+                    title = title ?: "",
+                    notifKey = sbn.key ?: "",
+                    postedAtMs = sbn.postTime
+                )
+            )
         }
 
         val key = NotificationFormatter.dedupeKey(pkg, title, text)
@@ -87,7 +139,14 @@ class BridgeNotificationListener : NotificationListenerService() {
         val token = prefs.botToken
         val chatId = prefs.chatId
         sender.execute {
-            TelegramApi(token).sendMessage(chatId, message)
+            val api = TelegramApi(token)
+            if (!api.sendMessage(chatId, message)) {
+                // One retry; if that fails too, un-mark dedupe so a
+                // repost of the same notification can still get through
+                // instead of being suppressed for the dedupe window.
+                Thread.sleep(2_000)
+                if (!api.sendMessage(chatId, message)) deduper.unmark(key)
+            }
         }
     }
 

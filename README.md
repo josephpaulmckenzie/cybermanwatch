@@ -41,6 +41,15 @@ Messages from anyone else who finds your bot are ignored.
 > back on its own (some phones restrict background starts), open
 > CybermanWatch and tap Stop bridge, then Start bridge.
 >
+> **Upgrading to 1.3.2 (security):** just install it over 1.3.1 — same
+> signing key, no uninstall, all settings carry over, and **you do NOT
+> need to pair again**: your already-authorized chat stays authorized.
+> 1.3.2 replaces the old "Detect chat ID" (which trusted whoever
+> messaged the bot most recently) with secure one-time-code pairing for
+> new setups, makes credential-save failures loud instead of silent,
+> ignores stale queued commands and duplicate updates, expires old
+> reply targets, and reports the bridge's real running state.
+>
 > **1.3.1 menu fix:** Mercury on the watch does not display Telegram
 > inline buttons, so the menu is now a **numbered text menu**: send
 > `menu`, then reply with a number (1 = Lights, 2 = Music, 3 = Phone,
@@ -59,8 +68,8 @@ Messages from anyone else who finds your bot are ignored.
    `bot` (e.g. `joseph_cyberman_bot`).
 4. BotFather replies with a **token** like `123456789:AAE...`. Copy it.
    Keep it private.
-5. Open your new bot (tap its username) and send it any message, e.g. `hi`.
-   This is required so the app can detect your chat ID.
+5. Open your new bot (tap its username) so the chat exists. You'll send
+   it a pairing code in step 3 — don't send anything yet.
 
 ### 2. Install CybermanWatch on the Moto G
 1. Download `cybermanwatch.apk` to the phone.
@@ -71,9 +80,11 @@ Messages from anyone else who finds your bot are ignored.
 
 ### 3. Configure the app
 1. Paste the bot token into the token field.
-2. Tap **Detect chat ID**. It should find you and save your chat ID.
-   - If it says no message found: send your bot a message in Telegram
-     (step 1.5), then tap Detect again.
+2. Tap **Pair my chat**. The app shows a one-time 8-character code.
+   Send that exact code to your bot in Telegram within 5 minutes.
+   Only the chat that sends the code gets paired — a stranger messaging
+   your bot can't take it over. The code is single-use; wrong guesses
+   are limited, and **Cancel pairing** invalidates it immediately.
 3. Tap **Send test message**. You should get a Telegram message from your bot.
 4. Tap **Grant notification access** → find **CybermanWatch** → allow.
    Without this, no notifications are forwarded and music control is limited.
@@ -163,7 +174,7 @@ installed until you've confirmed the bridge works — then you can delete it.
   phone hotspot)? Is the app checked in the per-app filter? Note ongoing/
   silent notifications and duplicates within 60s are skipped on purpose.
 - **Commands ignored:** Wrong chat ID is the usual cause — the app only
-  obeys your configured chat. Re-run Detect. Also confirm the bridge is
+  obeys your paired chat. Re-pair in Step 2. Also confirm the bridge is
   started and the phone has internet.
 - **Test message fails:** Token pasted wrong (extra spaces), bot never
   messaged (step 1.5), or no internet on the phone.
@@ -174,7 +185,12 @@ installed until you've confirmed the bridge works — then you can delete it.
   notification replies. Wait for a fresh message notification and retry.
   `reply` always targets the *most recent* replyable notification.
 - **Bridge stops after a while:** Battery optimization is killing it —
-  redo step 3.5. Also check Moto battery settings for "restricted" apps.
+  redo step 3.5. Some manufacturers (Xiaomi, Samsung, Huawei, Oppo,
+  Vivo) add extra background restrictions beyond stock Android: also
+  allow CybermanWatch to autostart / run in the background in the
+  phone's battery or app-management settings, and don't swipe it away
+  from Recents if your phone kills swiped apps. If the app says
+  "enabled but not running", tap Stop bridge, then Start bridge. Also check Moto battery settings for "restricted" apps.
 - **Double buzz (phone + watch):** Expected — Android still alerts on the
   phone. Use vibrate-only / Do Not Disturb on the phone while wearing the watch.
 - **Delay:** A few seconds is normal (phone → Telegram → watch over Wi-Fi).
@@ -200,10 +216,14 @@ installed until you've confirmed the bridge works — then you can delete it.
 Kotlin, single module, minSdk 26 / targetSdk 34, package
 `com.joseph.cybermanwatch`. Gradle project included for Android Studio;
 `build-manual.sh` builds the APK with kotlinc + aapt2/d8/apksigner.
-Unit tests cover command parsing, dedupe, formatting, and the AiDot
+Unit tests cover command parsing, dedupe, formatting, the AiDot
 protocol (framing, AES, login/action JSON, discovery, bulb parsing,
-cache codec, parallel bulb runner) and the menu callback mapping,
-numbered text-menu rendering, and number resolution — 33 tests.
-Version 1.3.1
-(versionCode 5). The release signing key is not included in this
-repository; build with your own keystore (see `build-manual.sh`).
+cache codec, parallel bulb runner), the menu callback mapping,
+numbered text-menu rendering and number resolution, secure pairing
+(correct/wrong/expired/reused/competing/cancelled/restart), secret-box
+encryption failure modes, and poll policy (duplicate/stale/backoff/
+authorization) — 52 tests.
+Version 1.3.2
+(versionCode 6), signed with the preserved key at
+`build/debug.keystore` so it upgrades in place over 1.1+ — do not
+delete that keystore.

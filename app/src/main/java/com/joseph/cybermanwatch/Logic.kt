@@ -64,6 +64,12 @@ class Deduper(private val windowMs: Long = 60_000) {
         seen[key] = nowMs
         return true
     }
+
+    /** Forgets a key (e.g. its send ultimately failed). */
+    @Synchronized
+    fun unmark(key: String) {
+        seen.remove(key)
+    }
 }
 
 object NotificationFormatter {
@@ -76,7 +82,12 @@ object NotificationFormatter {
         if (body.isNotEmpty() && body != t) sb.append("\n").append(body)
         var out = sb.toString()
         // Telegram hard limit is 4096 chars; leave headroom.
-        if (out.length > 3900) out = out.substring(0, 3900) + "…"
+        if (out.length > 3900) {
+            var cut = 3900
+            // Don't split a surrogate pair (emoji) at the cut point.
+            if (Character.isHighSurrogate(out[cut - 1])) cut--
+            out = out.substring(0, cut) + "…"
+        }
         return out
     }
 
@@ -96,8 +107,18 @@ object NoiseFilter {
 
     fun isDefaultDenied(pkg: String): Boolean = pkg in systemNoise
 
+    // Official + common third-party Telegram clients: forwarding their
+    // notifications would loop bot messages back to the bot.
+    private val telegramClients = setOf(
+        "org.thunderdog.challegram", // Telegram X
+        "tw.nekomimi.nekogram",
+        "it.owlgram.android",
+        "org.telegram.plus" // Plus Messenger
+    )
+
     fun isTelegram(pkg: String): Boolean =
-        pkg == "org.telegram.messenger" || pkg.startsWith("org.telegram.")
+        pkg == "org.telegram.messenger" || pkg.startsWith("org.telegram.") ||
+            pkg in telegramClients
 }
 
 /**
