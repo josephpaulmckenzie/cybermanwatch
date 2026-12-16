@@ -1603,56 +1603,150 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
     }
 
+    /**
+     * Enlarged alert view (v2.1.6) with Previous/Next through the
+     * full loaded history list (newest first; Previous = newer,
+     * Next = older), whether opened from the Recent strip or the
+     * View all grid. Counter shows position; buttons disable at
+     * the ends (no wrap); caption/title/Save follow the current
+     * image; swipe left/right on the photo also navigates.
+     */
     private fun openAlert(alert: CameraAlert) {
-        val cached = alertCache.get(alert.cacheKey)
-        if (cached != null) {
-            showAlertImage(alert, cached)
-            return
-        }
-        toast("Loading alert photo…")
-        bg("alertOpen") {
-            val bytes = fetchAlertImage(alert)
-            if (bytes != null) alertCache.put(alert.cacheKey, bytes)
-            ui {
-                if (bytes != null) showAlertImage(alert, bytes)
-                else toast("Couldn't load that alert photo — " +
-                    "is ${if (alert.fromServer) "CybermanServer"
-                        else "Command Center"} reachable?")
-            }
-        }
+        val merged = CameraAlertsLogic.historyAlerts(
+            CameraAlertsLogic.merge(macAlerts, serverAlerts))
+        val list = if (merged.any { it.cacheKey == alert.cacheKey })
+            merged else listOf(alert)
+        val start = list.indexOfFirst {
+            it.cacheKey == alert.cacheKey
+        }.coerceAtLeast(0)
+        showAlertViewer(list, start)
     }
 
-    private fun showAlertImage(alert: CameraAlert, jpeg: ByteArray) {
-        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-        if (bmp == null) {
-            toast("That alert photo couldn't be read.")
-            return
-        }
-        val now = System.currentTimeMillis()
+    private fun showAlertViewer(list: List<CameraAlert>, start: Int) {
+        var index = start
+        var currentBytes: ByteArray? = null
+        var requestToken = 0
         val image = ImageView(activity).apply {
-            setImageBitmap(bmp)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             minimumHeight = dp(260)
         }
+        val caption = text("", 13f, textMuted).apply {
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        val counter = text("", 14f, textMain, bold = true).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        lateinit var prevBtn: Button
+        lateinit var nextBtn: Button
+        lateinit var dialog: AlertDialog
+        fun show(i: Int) {
+            index = i
+            val alert = list[index]
+            val now = System.currentTimeMillis()
+            dialog.setTitle("${alert.sourceLabel} camera alert")
+            caption.text = "${CameraAlertsLogic.subtitle(alert, now)}\n${alert.name}"
+            counter.text = CameraAlertsLogic.counterLabel(index, list.size)
+            prevBtn.isEnabled =
+                CameraAlertsLogic.navTarget(index, -1, list.size) != null
+            nextBtn.isEnabled =
+                CameraAlertsLogic.navTarget(index, 1, list.size) != null
+            prevBtn.alpha = if (prevBtn.isEnabled) 1f else 0.35f
+            nextBtn.alpha = if (nextBtn.isEnabled) 1f else 0.35f
+            val token = ++requestToken
+            val cached = alertCache.get(alert.cacheKey)
+            if (cached != null) {
+                currentBytes = cached
+                BitmapFactory.decodeByteArray(cached, 0, cached.size)
+                    ?.let { image.setImageBitmap(it) }
+            } else {
+                currentBytes = null
+                caption.text = "Loading alert photo…\n${alert.name}"
+                bg("alertOpen") {
+                    val bytes = fetchAlertImage(alert)
+                    if (bytes != null) alertCache.put(alert.cacheKey, bytes)
+                    ui {
+                        if (token != requestToken) return@ui
+                        if (bytes != null) {
+                            currentBytes = bytes
+                            BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.size)
+                                ?.let { image.setImageBitmap(it) }
+                            caption.text =
+                                "${CameraAlertsLogic.subtitle(alert, System.currentTimeMillis())}\n${alert.name}"
+                        } else {
+                            caption.text = "Couldn't load that alert " +
+                                "photo — is " +
+                                (if (alert.fromServer) "CybermanServer"
+                                 else "Command Center") +
+                                " reachable?\n${alert.name}"
+                        }
+                    }
+                }
+            }
+            // Prefetch neighbors so Previous/Next feels instant.
+            for (d in listOf(-1, 1)) {
+                val n = CameraAlertsLogic.navTarget(index, d, list.size)
+                    ?: continue
+                val neighbor = list[n]
+                if (alertCache.get(neighbor.cacheKey) == null) {
+                    thumbPool.execute {
+                        fetchAlertImage(neighbor)?.let {
+                            alertCache.put(neighbor.cacheKey, it)
+                        }
+                    }
+                }
+            }
+        }
+        fun nav(delta: Int) {
+            CameraAlertsLogic.navTarget(index, delta, list.size)
+                ?.let { show(it) }
+        }
+        prevBtn = btn("← Previous") { nav(-1) }
+        nextBtn = btn("Next →") { nav(1) }
+        val navRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(16), 0)
+            addView(prevBtn); addView(counter); addView(nextBtn)
+        }
+        var downX = 0f
+        image.setOnTouchListener { _, event ->
+            when (event.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    val dx = event.x - downX
+                    when {
+                        dx > dp(64) -> { nav(-1); true }
+                        dx < -dp(64) -> { nav(1); true }
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+        }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            addView(image)
-            addView(text(
-                "${CameraAlertsLogic.subtitle(alert, now)}\n${alert.name}",
-                13f, textMuted).apply {
-                setPadding(dp(16), dp(10), dp(16), dp(4))
-            })
+            addView(image); addView(caption); addView(navRow)
         }
-        AlertDialog.Builder(activity)
-            .setTitle("${alert.sourceLabel} camera alert")
+        dialog = AlertDialog.Builder(activity)
+            .setTitle("Camera alert")
             .setView(box)
             .setPositiveButton("Save .jpg") { _, _ ->
-                saveJpegNamed(jpeg, CameraAlertsLogic.saveName(alert))
+                val bytes = currentBytes
+                if (bytes != null) saveJpegNamed(
+                    bytes, CameraAlertsLogic.saveName(list[index]))
+                else toast("That alert photo is still loading.")
             }
             .setNegativeButton("Close", null)
-            .show()
+            .create()
+        dialog.show()
+        show(start)
     }
 
     // ---- Texts -----------------------------------------------------------

@@ -208,6 +208,21 @@ object CameraAlertsLogic {
      * separators or odd characters, real image extension kept
      * (.jpg default).
      */
+    /**
+     * Enlarged-view navigation (v2.1.6): list is newest first, so
+     * Previous (delta -1) goes to the newer alert and Next (+1) to
+     * the older one. No wrap-around: null at either end, which the
+     * UI renders as a disabled button.
+     */
+    fun navTarget(index: Int, delta: Int, size: Int): Int? {
+        val target = index + delta
+        return if (target in 0 until size) target else null
+    }
+
+    /** "3 of 12" counter for the enlarged view. */
+    fun counterLabel(index: Int, size: Int): String =
+        if (size <= 0) "" else "${index + 1} of $size"
+
     fun saveName(alert: CameraAlert): String {
         val base = alert.name.substringAfterLast('/')
             .substringAfterLast('\\')

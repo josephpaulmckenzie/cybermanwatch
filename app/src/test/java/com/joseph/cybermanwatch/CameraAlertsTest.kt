@@ -244,4 +244,20 @@ class CameraAlertsTest {
         assertNull(byteCache.get("x"))
         assertEquals(6, byteCache.get("y")!!.size)
     }
+
+    @Test fun navTargetNoWrapAtEnds() {
+        // Newest first: Previous (-1) = newer, Next (+1) = older.
+        assertEquals(1, CameraAlertsLogic.navTarget(2, -1, 12))
+        assertEquals(3, CameraAlertsLogic.navTarget(2, 1, 12))
+        assertNull(CameraAlertsLogic.navTarget(0, -1, 12))
+        assertNull(CameraAlertsLogic.navTarget(11, 1, 12))
+        assertNull(CameraAlertsLogic.navTarget(0, 1, 1))
+        assertNull(CameraAlertsLogic.navTarget(0, -1, 0))
+    }
+
+    @Test fun counterLabel() {
+        assertEquals("3 of 12", CameraAlertsLogic.counterLabel(2, 12))
+        assertEquals("1 of 1", CameraAlertsLogic.counterLabel(0, 1))
+        assertEquals("", CameraAlertsLogic.counterLabel(0, 0))
+    }
 }
