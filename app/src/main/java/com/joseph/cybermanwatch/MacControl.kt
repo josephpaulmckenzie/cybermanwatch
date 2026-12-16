@@ -156,6 +156,25 @@ object MacHttp {
         return "http://$cleanHost:$effectivePort"
     }
 
+    /**
+     * Like [baseUrl], but [fixedPort] always wins: a port embedded in
+     * the host input (the CybermanMac agent port, e.g. ":8765") is
+     * stripped, never carried over. For sibling services on the same
+     * Mac at their own fixed port (Command Center LAN camera :8772).
+     */
+    fun baseUrlFixedPort(host: String, fixedPort: Int): String {
+        val (cleanHost, _) = parseHostPort(host, fixedPort)
+        if (cleanHost.isEmpty()) return ""
+        return "http://$cleanHost:$fixedPort"
+    }
+
+    /** Display form matching [baseUrlFixedPort], for error text. */
+    internal fun displayHostFixedPort(host: String, fixedPort: Int): String {
+        val (cleanHost, _) = parseHostPort(host, fixedPort)
+        return if (cleanHost.isEmpty()) "your Mac"
+            else "$cleanHost:$fixedPort"
+    }
+
     /** Display form "host:port" matching [baseUrl], for error text. */
     internal fun displayHostPort(host: String, port: Int): String {
         val (cleanHost, effectivePort) = parseHostPort(host, port)
@@ -699,66 +718,145 @@ class MacClient(private val host: String,
  * port 8772, camera routes only). Auth is the CybermanMac pairing
  * token the phone already holds; CC compares it in constant time
  * against the Mac token in its own settings.
+ *
+ * Failures are never swallowed: every call returns a map, and a
+ * failure map carries ok=false plus an "error" naming the exact
+ * transport exception or HTTP code (auth and lockout called out
+ * separately) so the dashboard shows the real reason instead of a
+ * generic "unreachable". The token is trimmed like MacClient does
+ * and never appears in any error text.
  */
 object MacCameraLanClient {
     const val PORT = 8772
 
-    fun status(host: String, token: String): Map<String, Any?>? =
+    fun status(host: String, token: String): Map<String, Any?> =
         request(host, token, "GET", "/api/lan/maccamera/status", null)
 
     fun setArmed(host: String, token: String,
-                 armed: Boolean): Map<String, Any?>? =
+                 armed: Boolean): Map<String, Any?> =
         request(host, token, "POST", "/api/lan/maccamera/arm",
             MiniJson.stringify(linkedMapOf("armed" to armed)))
 
     /** Live-view session; auto-expires server-side if frames stop. */
     fun setPreview(host: String, token: String,
-                   on: Boolean): Map<String, Any?>? =
+                   on: Boolean): Map<String, Any?> =
         request(host, token, "POST", "/api/lan/maccamera/preview",
             MiniJson.stringify(linkedMapOf("on" to on)))
 
-    fun frame(host: String, token: String): Map<String, Any?>? =
+    fun frame(host: String, token: String): Map<String, Any?> =
         request(host, token, "GET", "/api/lan/maccamera/frame", null)
 
+    /** Normalized request URL; embedded agent port never overrides 8772. */
+    internal fun requestUrl(host: String, path: String): String {
+        val base = MacHttp.baseUrlFixedPort(host, PORT)
+        return if (base.isEmpty()) "" else base + path
+    }
+
+    internal fun authHeader(token: String): String =
+        "Bearer ${token.trim()}"
+
+    private fun failure(error: String, httpCode: Int? = null):
+            Map<String, Any?> {
+        val map = linkedMapOf<String, Any?>("ok" to false, "error" to error)
+        if (httpCode != null) map["httpCode"] = httpCode
+        return map
+    }
+
+    /** Scrub the token out of any diagnostic text, just in case. */
+    private fun scrub(text: String, token: String): String {
+        val t = token.trim()
+        return if (t.isEmpty()) text else text.replace(t, "•••")
+    }
+
+    internal fun transportError(host: String, e: Exception,
+                                token: String): String {
+        val where = MacHttp.displayHostFixedPort(host, PORT)
+        val detail = e.message?.takeIf { it.isNotBlank() }
+            ?.let { scrub(it, token).take(160) }
+        return "Command Center at $where didn't answer " +
+            "(${e.javaClass.simpleName}" +
+            (detail?.let { ": $it" } ?: "") +
+            "). Is Command Center v1.8.2+ running on your Mac, " +
+            "same Wi-Fi?"
+    }
+
+    internal fun httpError(code: Int, body: String, host: String,
+                           token: String): String {
+        val where = MacHttp.displayHostFixedPort(host, PORT)
+        val server = MacHttp.serverError(body)
+            ?.let { scrub(it, token) }
+        val detail = server?.let { " Command Center said: $it" } ?: ""
+        return when (code) {
+            401, 403 -> "Command Center rejected the Mac token " +
+                "(HTTP $code, auth) at $where — check the Mac token " +
+                "in CybermanWatch Settings matches Command Center's " +
+                "Mac token.$detail"
+            429 -> "Command Center locked out Mac-camera requests " +
+                "(HTTP 429, too many failed logins) at $where — " +
+                "wait a few minutes, then check the Mac token " +
+                "matches.$detail"
+            404 -> "Command Center at $where answered HTTP 404 — " +
+                "that Mac-camera endpoint is missing, so Command " +
+                "Center is older than v1.8.2. Update it on your " +
+                "Mac.$detail"
+            else -> "Command Center at $where answered HTTP $code.$detail"
+        }
+    }
+
     private fun request(host: String, token: String, method: String,
-                        path: String, body: String?): Map<String, Any?>? {
-        if (host.isBlank() || token.isBlank()) return null
+                        path: String, body: String?): Map<String, Any?> {
+        val urlText = requestUrl(host, path)
+        if (urlText.isEmpty())
+            return failure("No Mac address saved — set up Mac " +
+                "control in Settings first.")
+        if (token.trim().isEmpty())
+            return failure("No Mac token saved — set up Mac " +
+                "control in Settings first.")
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("http://$host:$PORT$path").openConnection()
+            conn = (URL(urlText).openConnection()
                 as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 3_000
                 readTimeout = 8_000
                 useCaches = false
                 instanceFollowRedirects = false
-                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Authorization", authHeader(token))
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "CybermanWatch")
                 if (body != null) {
                     doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Content-Type",
+                        "application/json; charset=utf-8")
+                    setFixedLengthStreamingMode(
+                        body.toByteArray(Charsets.UTF_8).size)
                 }
             }
             if (body != null) conn.outputStream.use {
                 it.write(body.toByteArray(Charsets.UTF_8))
             }
             val code = conn.responseCode
+            if (code < 1) return failure(
+                transportError(host,
+                    IOException("invalid HTTP response"), token))
             val stream = if (code in 200..299) conn.inputStream
                 else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() } ?: return null
-            val map = MiniJson.parse(text).asMap() ?: return null
-            if (code !in 200..299) {
-                return linkedMapOf<String, Any?>(
-                    "ok" to false,
-                    "error" to (map["error"].asStr()
-                        ?: "Command Center HTTP $code"))
-            }
-            map
+                ?.use { it.readText() } ?: ""
+            if (code !in 200..299)
+                return failure(httpError(code, text, host, token), code)
+            val map = try {
+                MiniJson.parse(text).asMap()
+            } catch (e: Exception) { null }
+            map ?: failure(
+                "Command Center at " +
+                    "${MacHttp.displayHostFixedPort(host, PORT)} " +
+                    "sent a reply I couldn't read (HTTP $code, " +
+                    "malformed JSON).", code)
         } catch (e: Exception) {
-            null
+            failure(transportError(host, e, token))
         } finally {
             conn?.disconnect()
         }
     }
 }
-

@@ -95,6 +95,24 @@ class FlowLayout(context: android.content.Context) :
 }
 
 /** Pure dashboard formatting/state logic (unit-tested). */
+/** Real installed-package version, shown in dashboard + Settings. */
+object AppVersion {
+    fun format(versionName: String?, versionCode: Long): String {
+        val name = versionName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "unknown"
+        return if (versionCode > 0) "v$name ($versionCode)"
+            else "v$name"
+    }
+
+    fun current(activity: Activity): String = try {
+        val info = activity.packageManager
+            .getPackageInfo(activity.packageName, 0)
+        format(info.versionName, info.longVersionCode)
+    } catch (e: Exception) {
+        format(null, 0)
+    }
+}
+
 object DashboardLogic {
     /** SYSTEM ONLINE only when every known service answered. */
     fun systemLabel(watch: Boolean?, lights: Boolean?,
@@ -348,6 +366,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 orientation = LinearLayout.VERTICAL
                 addView(text("CYBERMAN", 25f, textMain, bold = true))
                 addView(text("COMMAND CENTER", 17f, accent, bold = true))
+                addView(text(
+                    "CybermanWatch ${AppVersion.current(activity)}",
+                    13.5f, silver, bold = true))
                 systemPill = text("● CHECKING…", 13f, accent, bold = true)
                     .apply {
                         background = rounded(insetBg, 999, accent)
@@ -1023,19 +1044,12 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             val resp = MacCameraLanClient.status(
                 prefs.macHost, prefs.macToken)
             ui {
-                val status = resp?.get("macCamera").asMap()
+                val status = resp["macCamera"].asMap()
                 macCamArmed = status?.get("armed") as? Boolean
-                macCamReachable = resp != null && resp["ok"] != false
-                macCamState.text = when {
-                    resp == null ->
-                        "Mac camera: Command Center unreachable at " +
-                            "${prefs.macHost}:${MacCameraLanClient.PORT} " +
-                            "(update Command Center to v1.8.2+ and keep " +
-                            "it running on your Mac)"
-                    resp["ok"] == false ->
-                        "Mac camera: ${resp["error"].asStr() ?: "error"}"
-                    else -> DashboardLogic.macCameraLabel(status)
-                }
+                macCamReachable = resp["ok"] != false
+                macCamState.text = if (resp["ok"] == false)
+                    "Mac camera: ${resp["error"].asStr() ?: "error"}"
+                else DashboardLogic.macCameraLabel(status)
                 updateMacCamButtons()
             }
         }
@@ -1065,9 +1079,6 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 prefs.macHost, prefs.macToken, target)
             ui {
                 when {
-                    resp == null -> toast(
-                        "Command Center unreachable — update it to " +
-                            "v1.8.2+ and keep it running on your Mac.")
                     resp["ok"] == false -> toast(
                         resp["error"].asStr() ?: "Mac camera error")
                     else -> toast(
@@ -1119,18 +1130,18 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         thread {
             val start = MacCameraLanClient.setPreview(
                 prefs.macHost, prefs.macToken, true)
-            if (start == null || start["ok"] == false) {
+            if (start["ok"] == false) {
                 handler.post {
                     if (open) statusLine.text =
-                        "Command Center unreachable — update it to " +
-                            "v1.8.2+ and keep it running on your Mac."
+                        start["error"].asStr()
+                            ?: "Mac camera live view failed."
                 }
                 return@thread
             }
             while (open) {
                 val resp = MacCameraLanClient.frame(
                     prefs.macHost, prefs.macToken)
-                val b64 = resp?.get("frameBase64").asStr()
+                val b64 = resp["frameBase64"].asStr()
                 if (b64 != null) {
                     val jpeg = try {
                         android.util.Base64.decode(
@@ -1149,7 +1160,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                         }
                     }
                 } else {
-                    val err = resp?.get("error").asStr()
+                    val err = resp["error"].asStr()
                     handler.post {
                         if (open) statusLine.text = err
                             ?: "Waiting for Mac camera frame…"

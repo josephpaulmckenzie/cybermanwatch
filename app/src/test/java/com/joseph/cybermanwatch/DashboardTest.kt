@@ -64,4 +64,10 @@ class DashboardTest {
         assertEquals(Triple(false, true, true),
             DashboardLogic.macCamButtons(true, true))
     }
+    @Test fun appVersionFormatShowsNameAndCode() {
+        assertEquals("v2.1.2 (27)", AppVersion.format("2.1.2", 27))
+        assertEquals("v2.1.2", AppVersion.format(" 2.1.2 ", 0))
+        assertEquals("vunknown", AppVersion.format(null, 0))
+        assertEquals("vunknown (27)", AppVersion.format("", 27))
+    }
 }

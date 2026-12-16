@@ -646,4 +646,85 @@ class MacControlTest {
         assertTrue(generic, generic.contains("firewall"))
         assertTrue(generic, generic.contains("192.168.1.5:8765"))
     }
+
+    // ------------------------------------------ Mac camera LAN client
+
+    @Test fun macCameraUrlNormalizesHostForms() {
+        val path = "/api/lan/maccamera/status"
+        for (host in listOf(
+            "192.168.254.79", " 192.168.254.79 ",
+            "http://192.168.254.79", "http://192.168.254.79/",
+            "https://192.168.254.79/", "192.168.254.79.",
+            "user@192.168.254.79", "192.168.254.79/api/status")) {
+            assertEquals(host,
+                "http://192.168.254.79:8772$path",
+                MacCameraLanClient.requestUrl(host, path))
+        }
+        assertEquals("", MacCameraLanClient.requestUrl("", path))
+        assertEquals("", MacCameraLanClient.requestUrl("http://", path))
+    }
+
+    @Test fun macCameraUrlEmbeddedAgentPortNeverOverrides8772() {
+        val path = "/api/lan/maccamera/status"
+        for (host in listOf(
+            "192.168.254.79:8765", "http://192.168.254.79:8765/",
+            "mac.local:8765", "[::1]:8765")) {
+            val url = MacCameraLanClient.requestUrl(host, path)
+            assertTrue(host, url.contains(":8772$path"))
+            assertFalse(host, url.contains(":8765"))
+        }
+        assertEquals("http://[::1]:8772$path",
+            MacCameraLanClient.requestUrl("::1", path))
+        // The agent client keeps its embedded-port-wins behavior.
+        assertEquals("http://192.168.254.79:8765",
+            MacHttp.baseUrl("192.168.254.79:8765", 9999))
+    }
+
+    @Test fun macCameraTokenTrimmed() {
+        assertEquals("Bearer abc123",
+            MacCameraLanClient.authHeader("  abc123\n"))
+        assertEquals("Bearer abc123",
+            MacCameraLanClient.authHeader("abc123"))
+    }
+
+    @Test fun macCameraHttpErrorsDistinguished() {
+        val auth = MacCameraLanClient.httpError(
+            401, "{\"error\":\"unauthorized\",\"ok\":false}",
+            "192.168.254.79:8765", FAKE_TOKEN)
+        assertTrue(auth, auth.contains("HTTP 401"))
+        assertTrue(auth, auth.contains("auth"))
+        assertTrue(auth, auth.contains("192.168.254.79:8772"))
+        assertTrue(auth, auth.contains("unauthorized"))
+        assertFalse(auth, auth.contains(FAKE_TOKEN))
+
+        val lockout = MacCameraLanClient.httpError(
+            429, "{\"error\":\"locked out\"}", "mac.local", FAKE_TOKEN)
+        assertTrue(lockout, lockout.contains("HTTP 429"))
+        assertTrue(lockout, lockout.contains("locked out"))
+        assertFalse(lockout, lockout.contains(FAKE_TOKEN))
+
+        val missing = MacCameraLanClient.httpError(
+            404, "not found", "mac.local", FAKE_TOKEN)
+        assertTrue(missing, missing.contains("HTTP 404"))
+        assertTrue(missing, missing.contains("v1.8.2"))
+    }
+
+    @Test fun macCameraTransportErrorNamesException() {
+        val msg = MacCameraLanClient.transportError(
+            "http://192.168.254.79:8765/",
+            java.net.ConnectException("Connection refused"), FAKE_TOKEN)
+        assertTrue(msg, msg.contains("ConnectException"))
+        assertTrue(msg, msg.contains("Connection refused"))
+        assertTrue(msg, msg.contains("192.168.254.79:8772"))
+        assertFalse(msg, msg.contains(FAKE_TOKEN))
+    }
+
+    @Test fun macCameraBlankSetupIsDiagnosticNotNull() {
+        val noHost = MacCameraLanClient.status("", FAKE_TOKEN)
+        assertEquals(false, noHost["ok"])
+        assertTrue(noHost["error"].toString().contains("No Mac address"))
+        val noToken = MacCameraLanClient.status("192.168.254.79", "  ")
+        assertEquals(false, noToken["ok"])
+        assertTrue(noToken["error"].toString().contains("No Mac token"))
+    }
 }

@@ -361,11 +361,7 @@ class MainActivity : Activity() {
         settingsScroll = scroll
 
         // ---- Header ----------------------------------------------------
-        val version = try {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        } catch (e: Exception) {
-            ""
-        }
+        val version = AppVersion.current(this)
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -386,7 +382,7 @@ class MainActivity : Activity() {
                     setTextColor(textMain)
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "v$version · watch bridge"
+                    text = "$version · watch bridge"
                     textSize = 13.5f
                     setTextColor(textMuted)
                 })
