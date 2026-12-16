@@ -145,6 +145,9 @@ class CybermanServerClient(
 ) {
     private val hostPort = "$host:$port"
 
+    /** Browser URL for a server page (dashboard Files/Lights). */
+    fun browserUrl(path: String): String = "http://$hostPort$path"
+
     fun statusText(): String {
         val body = fetch("/api/status")
             ?: return unreachable()

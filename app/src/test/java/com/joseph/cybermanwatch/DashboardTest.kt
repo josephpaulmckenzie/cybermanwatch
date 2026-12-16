@@ -1,0 +1,51 @@
+package com.joseph.cybermanwatch
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DashboardTest {
+
+    @Test fun systemLabelAllOnline() {
+        assertEquals("● SYSTEM ONLINE",
+            DashboardLogic.systemLabel(true, true, true, true))
+    }
+
+    @Test fun systemLabelPartialAndChecking() {
+        assertEquals("● PARTIALLY ONLINE",
+            DashboardLogic.systemLabel(true, false, true, true))
+        assertEquals("● PARTIALLY ONLINE",
+            DashboardLogic.systemLabel(true, null, null, null))
+        assertEquals("● CHECKING…",
+            DashboardLogic.systemLabel(null, null, null, null))
+    }
+
+    @Test fun lightsSummaryFromStatusText() {
+        val text = "💡 Lights:\n• Wi-Fi RGBW A19 (2nd Gen)_1: on · 100% · 3000K"
+        assertEquals("On · 100% · 3000K",
+            DashboardLogic.lightsSummary(text))
+        assertEquals("Wi-Fi RGBW A19 (2nd Gen)_1",
+            DashboardLogic.bulbName(text))
+    }
+
+    @Test fun lightsSummaryOfflineIsHonest() {
+        val text = "💡 Couldn't reach any bulb. Phone and bulb must " +
+            "be on the same Wi-Fi"
+        assertEquals("Couldn't reach any bulb. Phone and bulb must " +
+            "be on the same Wi-Fi", DashboardLogic.lightsSummary(text))
+        assertNull(DashboardLogic.bulbName(text))
+    }
+
+    @Test fun macCameraLabelStates() {
+        assertEquals("Mac camera: Command Center unreachable",
+            DashboardLogic.macCameraLabel(null))
+        assertEquals("Mac camera: ARMED · alerts 2 · Mac kept awake",
+            DashboardLogic.macCameraLabel(linkedMapOf(
+                "armed" to true, "alertCount" to 2,
+                "awakeHeld" to true)))
+        assertEquals("Mac camera: Off · alerts 0\n⚠ ffmpeg missing",
+            DashboardLogic.macCameraLabel(linkedMapOf(
+                "armed" to false, "alertCount" to 0,
+                "lastError" to "ffmpeg missing")))
+    }
+}

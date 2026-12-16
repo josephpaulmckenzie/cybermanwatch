@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -76,6 +77,12 @@ class MainActivity : Activity() {
     private var apiTokenRevealed = false
     private var relayRevealed = false
     @Volatile private var pairingActive = false
+    // v2.1.0: in-app Command Center dashboard + bottom nav.
+    private lateinit var dashboard: Dashboard
+    private var showingDashboard = true
+    private lateinit var dashNavBtn: Button
+    private lateinit var settingsNavBtn: Button
+    private lateinit var settingsScroll: ScrollView
 
     // ---- Palette -------------------------------------------------------
     private val bg = Color.parseColor("#0B0F14")
@@ -351,7 +358,7 @@ class MainActivity : Activity() {
             setBackgroundColor(bg)
             addView(root)
         }
-        setContentView(scroll)
+        settingsScroll = scroll
 
         // ---- Header ----------------------------------------------------
         val version = try {
@@ -800,17 +807,79 @@ class MainActivity : Activity() {
         })
 
         refreshStatus()
+        setupDashboard()
+    }
+
+    /** v2.1.0: Dashboard (default) / Settings bottom navigation.
+     *  The existing settings UI is preserved untouched as the
+     *  Settings tab; dashboard polling runs only while visible. */
+    private fun setupDashboard() {
+        dashboard = Dashboard(this, prefs)
+        val frame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(dashboard.view)
+            addView(settingsScroll)
+        }
+        settingsScroll.visibility = View.GONE
+        fun navBtn(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            background = rounded(Color.parseColor("#10161E"), 0)
+            stateListAnimator = null
+            minHeight = dp(62)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        dashNavBtn = navBtn("▦  Dashboard") { showTab(true) }
+        settingsNavBtn = navBtn("⚙  Settings") { showTab(false) }
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#10161E"))
+            addView(dashNavBtn)
+            addView(settingsNavBtn)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            addView(frame)
+            addView(nav)
+        }
+        setContentView(container)
+        showTab(true)
+    }
+
+    private fun showTab(dashboardTab: Boolean) {
+        showingDashboard = dashboardTab
+        dashboard.view.visibility =
+            if (dashboardTab) View.VISIBLE else View.GONE
+        settingsScroll.visibility =
+            if (dashboardTab) View.GONE else View.VISIBLE
+        dashNavBtn.setTextColor(if (dashboardTab) accent else textMuted)
+        settingsNavBtn.setTextColor(
+            if (dashboardTab) textMuted else accent)
+        if (dashboardTab) dashboard.start() else {
+            dashboard.stop()
+            refreshStatus()
+        }
     }
 
     override fun onPause() {
         super.onPause()
         // Leaving the screen re-masks every revealed secret.
         remaskActions.forEach { it() }
+        if (::dashboard.isInitialized) dashboard.stop()
     }
 
     override fun onResume() {
         super.onResume()
         if (::statusLabel.isInitialized) refreshStatus()
+        if (::dashboard.isInitialized && showingDashboard) {
+            dashboard.start()
+        }
     }
 
     private fun addAppFilterList(root: LinearLayout) {

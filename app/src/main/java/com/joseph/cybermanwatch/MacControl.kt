@@ -693,3 +693,63 @@ class MacClient(private val host: String,
         private const val MIN_SCREENSHOT_BYTES = 1_024
     }
 }
+
+/**
+ * Client for Command Center's LAN Mac-camera endpoint (CC v1.8.1,
+ * port 8772, camera routes only). Auth is the CybermanMac pairing
+ * token the phone already holds; CC compares it in constant time
+ * against the Mac token in its own settings.
+ */
+object MacCameraLanClient {
+    const val PORT = 8772
+
+    fun status(host: String, token: String): Map<String, Any?>? =
+        request(host, token, "GET", "/api/lan/maccamera/status", null)
+
+    fun setArmed(host: String, token: String,
+                 armed: Boolean): Map<String, Any?>? =
+        request(host, token, "POST", "/api/lan/maccamera/arm",
+            MiniJson.stringify(linkedMapOf("armed" to armed)))
+
+    private fun request(host: String, token: String, method: String,
+                        path: String, body: String?): Map<String, Any?>? {
+        if (host.isBlank() || token.isBlank()) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$host:$PORT$path").openConnection()
+                as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 3_000
+                readTimeout = 8_000
+                useCaches = false
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", "Bearer $token")
+                if (body != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+            }
+            if (body != null) conn.outputStream.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream
+                else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() } ?: return null
+            val map = MiniJson.parse(text).asMap() ?: return null
+            if (code !in 200..299) {
+                return linkedMapOf<String, Any?>(
+                    "ok" to false,
+                    "error" to (map["error"].asStr()
+                        ?: "Command Center HTTP $code"))
+            }
+            map
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+}
+
