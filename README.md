@@ -54,6 +54,25 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.7.1:** just install it over 1.7.0 (or straight
+> over 1.6.1, skipping 1.7.0 — it includes everything) — same signing
+> key, no uninstall, settings/pairing carry over. New:
+> play-by-artist from the wrist. Dictate `play Bob Dylan` and the
+> phone asks Pandora to start that artist/station (via its media
+> session's play-from-search if Pandora is already running, else
+> the standard Android play-from-search intent targeted at
+> Pandora, else your default music app). `play`, `play my music`
+> and `resume` still just resume; `listen to Bob Dylan` also
+> works, and `volume up` / `turn it down` now map to volume.
+> Honest limit: the bot can only *ask* Pandora — whether the
+> current Pandora build honors play-from-search is verified on
+> the real phone, not guaranteed. If it ignores the request,
+> open Pandora on the phone once and start a station there;
+> pause/play/skip/volume from the wrist keep working regardless.
+> The Pandora *watch* app buffering is a separate dead end (it
+> wants a paired iPhone) — phone Pandora + wrist control is the
+> supported path.
+>
 > **Upgrading to 1.7.0:** just install it over 1.6.1 — same signing
 > key, no uninstall, settings/pairing/camera grant carry over. New:
 > real SMS from the wrist. `texts` reads your latest messages,
@@ -192,7 +211,11 @@ Messages from anyone else who finds your bot are ignored.
 
 ### 5. Commands (message your bot from Telegram / Mercury)
 - `pause`, `play`, `toggle`, `skip`, `back` — music control
-- `vol+`, `vol-` — volume
+  (`pause my music` works too — extra words are ignored)
+- `play Bob Dylan` — play-by-artist: asks Pandora (or your default
+  music app) on the phone to start that artist; `play` alone and
+  `play my music` just resume
+- `vol+`, `vol-`, `volume up`, `turn it down` — volume
 - `menu` — numbered text menu (aliases: `gui`, `buttons`, `panel`).
   Mercury on the watch doesn't show Telegram inline buttons, so reply
   with a number: 1 Lights, 2 Music, 3 Phone, 4 Status, 5 Mac, 6 Spark,
@@ -397,8 +420,9 @@ regression guard for Mac control, and v1.6 clipboard/photo/battery
 parsing, battery-alert decisions, and menu appends, and v1.7
 SMS parsing, contact matching, and the confirmation state
 machine, and v1.7 clock-time light scheduling incl.
-passed-time rollover — 174 tests.
-Version 1.6.1
-(versionCode 13), signed with the preserved key at
+passed-time rollover, and v1.7.1 play-by-artist parsing
+(play query vs filler/resume, volume phrases) — 183 tests.
+Version 1.7.1
+(versionCode 15), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

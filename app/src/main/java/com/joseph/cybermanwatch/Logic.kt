@@ -3,7 +3,7 @@ package com.joseph.cybermanwatch
 /** Pure logic, unit-tested on the JVM. */
 
 enum class Command {
-    PAUSE, PLAY, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
+    PAUSE, PLAY, PLAY_SEARCH, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
     CLIP, PHOTO, BATTERY, TEXT, TEXTS, UNKNOWN
@@ -47,6 +47,38 @@ object DictationText {
         raw.trim().trimStart(',', '.', ';', ':', '!', '?').trim()
 }
 
+/**
+ * Play-by-artist query extraction (v1.7.1): "play Bob Dylan" ->
+ * "Bob Dylan"; filler that just means resume ("play", "play my
+ * music", "play it") -> null. Leading "some"/"me some" is stripped
+ * ("play some Bob Dylan"), but a leading "the" is kept — band names
+ * (The Beatles) need it. Case is preserved for the search/reply.
+ */
+object PlayQuery {
+    private val FILLER = setOf(
+        "", "music", "my music", "the music", "song", "a song",
+        "the song", "it", "that", "something", "anything", "please",
+        "pandora", "my pandora", "the radio", "radio"
+    )
+
+    fun parse(rest: String): String? {
+        var q = DictationText.freeText(rest)
+            .trim().trim('"', '“', '”')
+            .trimEnd('.', '!', '?', ',').trim()
+            .replace(Regex("""\s+"""), " ")
+        // Trailing politeness: "play Bob Dylan please".
+        if (q.lowercase().endsWith(" please")) q = q.dropLast(7).trim()
+        val lower = q.lowercase()
+        q = when {
+            lower.startsWith("me some ") -> q.substring(8)
+            lower.startsWith("some ") -> q.substring(5)
+            lower.startsWith("me ") -> q.substring(3)
+            else -> q
+        }.trim().trimEnd('.', '!', '?', ',').trim()
+        return if (q.lowercase() in FILLER) null else q
+    }
+}
+
 object CommandParser {
     fun parse(raw: String): ParsedCommand {
         val text = raw.trim()
@@ -57,12 +89,30 @@ object CommandParser {
         head = DictationText.headWord(head.removePrefix("/").substringBefore('@'))
         return when (head) {
             "pause" -> ParsedCommand(Command.PAUSE)
-            "play", "resume" -> ParsedCommand(Command.PLAY)
+            // "play Bob Dylan" -> play-from-search; "play" / "play my
+            // music" / "resume" -> resume whatever was playing.
+            "play" -> PlayQuery.parse(rest)?.let {
+                ParsedCommand(Command.PLAY_SEARCH, it)
+            } ?: ParsedCommand(Command.PLAY)
+            "resume" -> ParsedCommand(Command.PLAY)
+            "listen" -> {
+                val r = DictationText.freeText(rest)
+                val stripped = if (DictationText.headWord(
+                        r.substringBefore(' ')
+                    ) == "to"
+                ) r.substringAfter(' ', "") else r
+                PlayQuery.parse(stripped)?.let {
+                    ParsedCommand(Command.PLAY_SEARCH, it)
+                } ?: ParsedCommand(Command.PLAY)
+            }
             "toggle", "playpause" -> ParsedCommand(Command.TOGGLE)
             "skip", "next", "fwd" -> ParsedCommand(Command.NEXT)
             "back", "prev", "previous", "rewind" -> ParsedCommand(Command.PREV)
             "vol+", "volume+", "louder", "volup" -> ParsedCommand(Command.VOL_UP)
             "vol-", "volume-", "quieter", "voldown" -> ParsedCommand(Command.VOL_DOWN)
+            // Natural volume phrases: "volume up", "turn it down".
+            "volume", "vol" -> volumePhrase(rest)
+            "turn" -> volumePhrase(rest)
             "ring", "find", "findphone" -> ParsedCommand(Command.RING)
             "stop" -> ParsedCommand(Command.STOP)
             "flashlight", "torch" -> when (DictationText.structuredArg(rest)) {
@@ -109,6 +159,23 @@ object CommandParser {
         return if (DictationText.headWord(first) == "spark") {
             DictationText.freeText(r.removePrefix(first))
         } else r
+    }
+
+    /** "up" / "it up" / "the music down" -> VOL_UP/DOWN; else UNKNOWN
+     *  (so "turn lights off" is not hijacked into a volume change). */
+    private fun volumePhrase(rest: String): ParsedCommand {
+        val tokens = DictationText.structuredArg(rest)
+            .split(' ').filter { it.isNotEmpty() }
+        if (tokens.any { it in setOf("lights", "light", "bulb", "bulbs") }) {
+            return ParsedCommand(Command.UNKNOWN, "turn $rest".trim())
+        }
+        return when {
+            tokens.any { it in setOf("up", "louder", "higher", "+") } ->
+                ParsedCommand(Command.VOL_UP)
+            tokens.any { it in setOf("down", "quieter", "lower", "-") } ->
+                ParsedCommand(Command.VOL_DOWN)
+            else -> ParsedCommand(Command.UNKNOWN, "volume $rest".trim())
+        }
     }
 }
 
@@ -369,6 +436,7 @@ object BotCommands {
         "menu" to "Numbered menu (reply with a number)",
         "lights" to "Lights menu / lights on, off, red...",
         "music" to "Music menu",
+        "play" to "Play artist (play Bob Dylan) / resume",
         "phone" to "Phone menu",
         "mac" to "Mac menu / mac status, lock, screenshot...",
         "spark" to "Ask Spark (spark <message>)",

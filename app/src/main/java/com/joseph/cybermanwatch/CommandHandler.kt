@@ -1,6 +1,9 @@
 package com.joseph.cybermanwatch
 
+import android.content.ActivityNotFoundException
 import android.app.Notification
+import android.app.SearchManager
+import android.provider.MediaStore
 import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.ComponentName
@@ -38,6 +41,7 @@ class CommandHandler(private val context: Context) {
             when (parsed.command) {
                 Command.PAUSE -> mediaAction("pause")
                 Command.PLAY -> mediaAction("play")
+                Command.PLAY_SEARCH -> playFromSearch(parsed.argument)
                 Command.TOGGLE -> mediaAction("toggle")
                 Command.NEXT -> mediaAction("next")
                 Command.PREV -> mediaAction("prev")
@@ -73,19 +77,101 @@ class CommandHandler(private val context: Context) {
 
     // --- Media ---
 
-    private fun activeController(): MediaController? {
+    private fun activeSessions(): List<MediaController> {
         return try {
             val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE)
                 as MediaSessionManager
             val component = ComponentName(context, BridgeNotificationListener::class.java)
-            val sessions = msm.getActiveSessions(component)
-            sessions.firstOrNull {
-                it.playbackState?.state == PlaybackState.STATE_PLAYING
-            } ?: sessions.firstOrNull()
+            msm.getActiveSessions(component)
         } catch (e: SecurityException) {
-            null // notification access not granted yet
+            emptyList() // notification access not granted yet
         } catch (e: Exception) {
-            null
+            emptyList()
+        }
+    }
+
+    private fun activeController(): MediaController? {
+        val sessions = activeSessions()
+        return sessions.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: sessions.firstOrNull()
+    }
+
+    /**
+     * Play-by-artist (v1.7.1): "play Bob Dylan" from the wrist.
+     * Order: (1) an active media session that declares
+     * ACTION_PLAY_FROM_SEARCH — Pandora's first — via
+     * transportControls.playFromSearch (no activity launch, so no
+     * background-launch restrictions); (2) the classic
+     * MEDIA_PLAY_FROM_SEARCH intent targeted at Pandora if installed
+     * (Pandora has supported this intent since the 2010 Voice Actions
+     * launch; whether the current build still honors it is a
+     * device-test question); (3) the same intent untargeted for the
+     * default music app. Replies say "asked", never claim it played.
+     */
+    private fun playFromSearch(query: String): String {
+        val extras = Bundle().apply {
+            putString(
+                MediaStore.EXTRA_MEDIA_FOCUS,
+                MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE
+            )
+            putString(MediaStore.EXTRA_MEDIA_ARTIST, query)
+        }
+        val sessions = activeSessions()
+        val ordered = sessions.sortedByDescending {
+            it.packageName == PANDORA_PACKAGE
+        }
+        for (controller in ordered) {
+            val actions = controller.playbackState?.actions ?: 0L
+            if (actions and PlaybackState.ACTION_PLAY_FROM_SEARCH != 0L) {
+                controller.transportControls.playFromSearch(query, extras)
+                val app = if (controller.packageName == PANDORA_PACKAGE)
+                    "Pandora" else "your music app"
+                return "▶ Asked $app to play $query — give it a few seconds."
+            }
+        }
+        fun searchIntent(): Intent =
+            Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(SearchManager.QUERY, query)
+                putExtra(
+                    MediaStore.EXTRA_MEDIA_FOCUS,
+                    MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE
+                )
+                putExtra(MediaStore.EXTRA_MEDIA_ARTIST, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        // Targeted at Pandora when installed (manifest <queries>
+        // declares the package + intent for Android 11+ visibility).
+        val pandoraIntent = searchIntent().setPackage(PANDORA_PACKAGE)
+        if (context.packageManager.resolveActivity(pandoraIntent, 0) != null) {
+            return try {
+                context.startActivity(pandoraIntent)
+                "▶ Asked Pandora to play $query — give it a few seconds."
+            } catch (e: ActivityNotFoundException) {
+                playFromSearchFallback(query, searchIntent())
+            } catch (e: SecurityException) {
+                playFromSearchFallback(query, searchIntent())
+            }
+        }
+        return playFromSearchFallback(query, searchIntent())
+    }
+
+    private fun playFromSearchFallback(query: String, intent: Intent): String {
+        if (context.packageManager.resolveActivity(intent, 0) == null) {
+            return "⚠️ No music app on the phone accepts play-by-artist " +
+                "(Pandora not found). Open Pandora on the phone once, " +
+                "then 'play' resumes it and 'pause my music' works."
+        }
+        return try {
+            context.startActivity(intent)
+            "▶ Asked your music app to play $query " +
+                "(Pandora not found — used the default handler)."
+        } catch (e: ActivityNotFoundException) {
+            "⚠️ Couldn't hand '$query' to a music app. Open Pandora " +
+                "on the phone once, then try again."
+        } catch (e: SecurityException) {
+            "⚠️ Couldn't hand '$query' to a music app. Open Pandora " +
+                "on the phone once, then try again."
         }
     }
 
@@ -524,13 +610,15 @@ class CommandHandler(private val context: Context) {
     }
 
     companion object {
+        const val PANDORA_PACKAGE = "com.pandora.android"
         const val CONTROLS_MARKER = "__CONTROLS__"
         const val MENU_MARKER = "__MENU__"
         const val HELP_TEXT = """⌚ CybermanWatch commands:
 menu — numbered menu (reply with a number)
-pause / play / toggle
+pause / play / toggle (pause my music works too)
+play Bob Dylan — start that artist (Pandora)
 skip / back
-vol+ / vol-
+vol+ / vol- (volume up / turn it down too)
 controls — music menu
 reply <text> — reply to last message
 dismiss — clear notifications

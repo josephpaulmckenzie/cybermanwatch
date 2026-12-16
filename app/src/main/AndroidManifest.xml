@@ -34,11 +34,19 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
-    <!-- Lets the app list launchable apps for the per-app filter screen. -->
+    <!-- Lets the app list launchable apps for the per-app filter screen.
+         The Pandora package + play-from-search intent entries (v1.7.1)
+         let 'play Bob Dylan' resolve/hand off to Pandora or another
+         music app under Android 11+ package visibility. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <package android:name="com.pandora.android" />
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+            <category android:name="android.intent.category.DEFAULT" />
         </intent>
     </queries>
 
