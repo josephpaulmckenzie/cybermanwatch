@@ -3,10 +3,11 @@ package com.joseph.cybermanwatch
 /** Pure logic, unit-tested on the JVM. */
 
 enum class Command {
-    PAUSE, PLAY, PLAY_SEARCH, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
+    PAUSE, PLAY, PLAY_SEARCH, TOGGLE, NEXT, PREV, REPLAY,
+    VOL_UP, VOL_DOWN, VOL_SET,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
-    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, SERVER, UNKNOWN
+    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, SERVER, SECURITY, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -108,6 +109,7 @@ object CommandParser {
             "toggle", "playpause" -> ParsedCommand(Command.TOGGLE)
             "skip", "next", "fwd" -> ParsedCommand(Command.NEXT)
             "back", "prev", "previous", "rewind" -> ParsedCommand(Command.PREV)
+            "replay", "restart" -> ParsedCommand(Command.REPLAY)
             "vol+", "volume+", "louder", "volup" -> ParsedCommand(Command.VOL_UP)
             "vol-", "volume-", "quieter", "voldown" -> ParsedCommand(Command.VOL_DOWN)
             // Natural volume phrases: "volume up", "turn it down".
@@ -142,9 +144,22 @@ object CommandParser {
             // Clipboard Time Machine (v1.8): list/search/clear history.
             "clips" ->
                 ParsedCommand(Command.CLIPS, DictationText.freeText(rest))
-            // Camera: structured arg ("front." -> "front").
-            "photo", "camera", "snap", "picture" ->
+            // Camera: structured arg ("front." -> "front"). One-shot
+            // photo stays "camera" / "camera front"; security-camera
+            // verbs route to SECURITY ("camera arm", "camera off").
+            "photo", "snap", "picture" ->
                 ParsedCommand(Command.PHOTO, DictationText.structuredArg(rest))
+            "camera" -> {
+                val arg = DictationText.structuredArg(rest)
+                if (CameraCommandParse.isSecurityArg(arg))
+                    ParsedCommand(Command.SECURITY, arg)
+                else ParsedCommand(Command.PHOTO, arg)
+            }
+            "security", "seccam" ->
+                ParsedCommand(Command.SECURITY, DictationText.structuredArg(rest))
+            "arm" -> ParsedCommand(
+                Command.SECURITY, "arm " + DictationText.structuredArg(rest))
+            "disarm" -> ParsedCommand(Command.SECURITY, "off")
             "battery" -> ParsedCommand(Command.BATTERY)
             // SMS (v1.7): payload free text (name/number + message),
             // punctuation/case preserved; confirmation happens later.
@@ -171,6 +186,10 @@ object CommandParser {
     /** "up" / "it up" / "the music down" -> VOL_UP/DOWN; else UNKNOWN
      *  (so "turn lights off" is not hijacked into a volume change). */
     private fun volumePhrase(rest: String): ParsedCommand {
+        // "volume 50" sets an absolute level (0-100%).
+        rest.trim().toIntOrNull()?.let { pct ->
+            if (pct in 0..100) return ParsedCommand(Command.VOL_SET, pct.toString())
+        }
         val tokens = DictationText.structuredArg(rest)
             .split(' ').filter { it.isNotEmpty() }
         if (tokens.any { it in setOf("lights", "light", "bulb", "bulbs") }) {
@@ -271,7 +290,7 @@ object NoiseFilter {
  * Legacy v1.0-v1.2 music-control callbacks ("prev", "toggle", ...) are
  * still understood so old button messages keep working.
  */
-enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE, MAC }
+enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE, MAC, CAMERA }
 
 data class MenuButton(val label: String, val callbackData: String)
 
@@ -295,6 +314,7 @@ object Menu {
         MenuScreen.MUSIC -> "🎵 Music"
         MenuScreen.PHONE -> "📱 Phone"
         MenuScreen.MAC -> "🖥 Mac"
+        MenuScreen.CAMERA -> "📹 Security"
     }
 
     private fun nav(label: String, screen: MenuScreen) =
@@ -319,7 +339,9 @@ object Menu {
             act("📷 Photo", screen, "photo"),
             act("🔋 Battery", screen, "battery"),
             act("💬 Texts", screen, "texts"),
-            act("🖥 Server", screen, "server status")
+            act("🖥 Server", screen, "server status"),
+            // v2.0 append: 11 Security (1-10 unchanged).
+            nav("📹 Security", MenuScreen.CAMERA)
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -347,6 +369,7 @@ object Menu {
             act("⏮ Prev", screen, "prev"),
             act("🔊 Vol+", screen, "vol+"),
             act("🔉 Vol-", screen, "vol-"),
+            act("🔁 Replay", screen, "replay"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
         MenuScreen.PHONE -> listOf(
@@ -371,6 +394,15 @@ object Menu {
             act("🗣 Say hi", screen, "mac say Hello from the watch"),
             act("📋 Clipboard", screen, "mac clipboard"),
             act("🕰 Clips", screen, "clips"),
+            nav("⬅ Menu", MenuScreen.MAIN)
+        )
+        MenuScreen.CAMERA -> listOf(
+            act("🔴 Arm rear", screen, "camera arm"),
+            act("🔴 Arm front", screen, "camera arm front"),
+            act("⚪ Disarm", screen, "camera off"),
+            act("📊 Status", screen, "camera status"),
+            act("📷 Photo", screen, "photo"),
+            act("🤳 Front photo", screen, "photo front"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
     }
@@ -456,6 +488,8 @@ object BotCommands {
         "clip" to "Put text on phone clipboard",
         "clips" to "Clipboard history (clips, clips <word>)",
         "server" to "CybermanServer status / server files",
+        "security" to "Security camera (security arm / off / status)",
+        "replay" to "Replay current song from the start",
         "status" to "Bridge status",
         "help" to "All commands"
     )

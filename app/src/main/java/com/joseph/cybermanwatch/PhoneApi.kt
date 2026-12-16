@@ -139,7 +139,9 @@ object SparkReplyStore {
 
 enum class ApiRoute {
     STATUS, BATTERY, RING, PHOTO, LIGHTS_STATUS, LIGHTS, MUSIC,
-    TEXTS, TEXTS_THREAD, TEXTS_SEND, CLIPBOARD, CLIPS, SPARK, SPARK_REPLY
+    TEXTS, TEXTS_THREAD, TEXTS_SEND, CLIPBOARD, CLIPS, SPARK, SPARK_REPLY,
+    CAMERA_ARM, CAMERA_DISARM, CAMERA_START, CAMERA_STOP,
+    CAMERA_FRAME, CAMERA_STATUS, NOTIFY, MUSIC_NOWPLAYING
 }
 
 /**
@@ -168,6 +170,18 @@ object ApiRoutes {
             "/api/clips" -> if (read) ApiRoute.CLIPS else null
             "/api/spark" -> if (write) ApiRoute.SPARK else null
             "/api/spark/reply" -> if (read) ApiRoute.SPARK_REPLY else null
+            // Security camera (v2.0): arm/disarm motion alerts,
+            // start/stop live view, poll latest frame, status.
+            "/api/camera/arm" -> if (write) ApiRoute.CAMERA_ARM else null
+            "/api/camera/disarm" -> if (write) ApiRoute.CAMERA_DISARM else null
+            "/api/camera/start" -> if (write) ApiRoute.CAMERA_START else null
+            "/api/camera/stop" -> if (write) ApiRoute.CAMERA_STOP else null
+            "/api/camera/frame" -> if (read) ApiRoute.CAMERA_FRAME else null
+            "/api/camera/status" -> if (read) ApiRoute.CAMERA_STATUS else null
+            // Mac-camera alert -> paired Telegram chat (watch buzz).
+            "/api/notify" -> if (write) ApiRoute.NOTIFY else null
+            "/api/music/nowplaying" ->
+                if (read) ApiRoute.MUSIC_NOWPLAYING else null
             else -> null
         }
     }
@@ -219,6 +233,13 @@ object ApiRoutes {
             "pause" -> ParsedCommand(Command.PAUSE)
             "next", "skip" -> ParsedCommand(Command.NEXT)
             "previous", "prev", "back" -> ParsedCommand(Command.PREV)
+            "replay", "restart" -> ParsedCommand(Command.REPLAY)
+            "setvolume", "volume" -> {
+                val pct = (body["level"] as? Number)?.toInt()
+                    ?: body["level"].asStr()?.toIntOrNull()
+                if (pct == null || pct !in 0..100) null
+                else ParsedCommand(Command.VOL_SET, pct.toString())
+            }
             "volumeup", "volup", "volume+" -> ParsedCommand(Command.VOL_UP)
             "volumedown", "voldown", "volume-" -> ParsedCommand(Command.VOL_DOWN)
             "playsearch", "playartist" -> {
@@ -270,7 +291,9 @@ data class ApiResponse(
 
 /** Endpoint handlers; every one reuses existing watch-command logic. */
 object PhoneApiDispatch {
-    const val VERSION = "1.9.0"
+    const val VERSION = "2.0.0"
+
+    private val notifyLimiter = NotifyLimiter()
 
     fun dispatch(
         context: Context,
@@ -284,7 +307,7 @@ object PhoneApiDispatch {
             ?: return ApiResponse.error(404, "no such endpoint: $method $path")
         return try {
             when (route) {
-                ApiRoute.STATUS -> status(context)
+                ApiRoute.STATUS -> status(context, handler)
                 ApiRoute.BATTERY -> battery(context)
                 ApiRoute.RING -> {
                     val text = synchronized(handler) {
@@ -304,6 +327,20 @@ object PhoneApiDispatch {
                 ApiRoute.CLIPS -> clips(context, query, body)
                 ApiRoute.SPARK -> spark(context, body)
                 ApiRoute.SPARK_REPLY -> sparkReply(query, body)
+                ApiRoute.CAMERA_ARM -> cameraArm(context, handler, body)
+                ApiRoute.CAMERA_DISARM -> cameraDisarm(context)
+                ApiRoute.CAMERA_START -> cameraStart(context, handler, body)
+                ApiRoute.CAMERA_STOP -> {
+                    SecurityCamera.stopLive()
+                    cameraStatusResponse()
+                }
+                ApiRoute.CAMERA_FRAME -> cameraFrame()
+                ApiRoute.CAMERA_STATUS -> cameraStatusResponse()
+                ApiRoute.NOTIFY -> notify(context, body)
+                ApiRoute.MUSIC_NOWPLAYING -> ApiResponse.json(200,
+                    linkedMapOf<String, Any?>(
+                        "ok" to true,
+                        "nowPlaying" to handler.nowPlayingMap(includeArt = true)))
             }
         } catch (e: Exception) {
             ApiResponse.error(500,
@@ -311,7 +348,7 @@ object PhoneApiDispatch {
         }
     }
 
-    private fun status(context: Context): ApiResponse {
+    private fun status(context: Context, handler: CommandHandler): ApiResponse {
         val batt = PhoneBattery.read(context)
         return ApiResponse.json(200, linkedMapOf<String, Any?>(
             "ok" to true,
@@ -329,7 +366,9 @@ object PhoneApiDispatch {
                 "running" to PhoneApi.isRunning,
                 "address" to PhoneApi.boundAddress,
                 "lockout" to PhoneApi.lockoutText()
-            )
+            ),
+            "camera" to cameraStatusMap(),
+            "nowPlaying" to handler.nowPlayingMap(includeArt = false)
         ))
     }
 
@@ -410,7 +449,7 @@ object PhoneApiDispatch {
         val command = ApiRoutes.musicCommand(body)
             ?: return ApiResponse.error(400,
                 "unknown music action (playpause/play/pause/next/" +
-                    "previous/volumeUp/volumeDown/playSearch + query)")
+                    "previous/replay/volumeUp/volumeDown/setVolume + level/playSearch + query)")
         val text = synchronized(handler) { handler.execute(command) }
         return ApiResponse.json(200, linkedMapOf<String, Any?>(
             "ok" to true,
@@ -600,6 +639,121 @@ object PhoneApiDispatch {
         }
     }
 
+    // --- Security camera (v2.0) ---
+
+    private fun cameraStatusMap(): Map<String, Any?> {
+        val s = SecurityCamera.status()
+        return linkedMapOf<String, Any?>(
+            "armed" to s.armed,
+            "live" to s.live,
+            "front" to s.front,
+            "sensitivity" to s.sensitivity.name.lowercase(),
+            "sessionRunning" to s.sessionRunning,
+            "lastMotionAtMs" to s.lastMotionAtMs,
+            "alertCount" to s.alertCount,
+            "lastError" to s.lastError,
+            "lastAlertNote" to s.lastAlertNote,
+            "frameAtMs" to SecurityCamera.frameAtMs(),
+            "frameSeq" to SecurityCamera.frameSeq()
+        )
+    }
+
+    private fun cameraStatusResponse(): ApiResponse =
+        ApiResponse.json(200, linkedMapOf<String, Any?>(
+            "ok" to true, "camera" to cameraStatusMap()))
+
+    private fun cameraArm(
+        context: Context, handler: CommandHandler, body: Map<String, Any?>
+    ): ApiResponse {
+        val front = body["front"] == true
+        val sens = body["sensitivity"].asStr()?.let { Sensitivity.parse(it) }
+        try { handler.beforePhoto?.invoke() } catch (e: Exception) { }
+        val err = SecurityCamera.arm(context, front, sens)
+        return if (err != null) ApiResponse.error(400, err)
+        else cameraStatusResponse()
+    }
+
+    private fun cameraDisarm(context: Context): ApiResponse {
+        SecurityCamera.disarm(context)
+        return cameraStatusResponse()
+    }
+
+    private fun cameraStart(
+        context: Context, handler: CommandHandler, body: Map<String, Any?>
+    ): ApiResponse {
+        val front = body["front"] == true
+        try { handler.beforePhoto?.invoke() } catch (e: Exception) { }
+        val err = SecurityCamera.startLive(context, front)
+        return if (err != null) ApiResponse.error(400, err)
+        else cameraStatusResponse()
+    }
+
+    private fun cameraFrame(): ApiResponse {
+        val s = SecurityCamera.status()
+        if (!s.sessionRunning) {
+            return ApiResponse.error(409,
+                "camera is off — start live view or arm it first")
+        }
+        val jpeg = SecurityCamera.frameJpeg()
+            ?: return ApiResponse.error(409,
+                "no frame yet — camera just started, poll again")
+        return ApiResponse.json(200, linkedMapOf<String, Any?>(
+            "ok" to true,
+            "frameBase64" to Base64.encodeToString(jpeg, Base64.NO_WRAP),
+            "frameAtMs" to SecurityCamera.frameAtMs(),
+            "frameSeq" to SecurityCamera.frameSeq(),
+            "camera" to cameraStatusMap()
+        ))
+    }
+
+    /**
+     * POST /api/notify {text, photoBase64?, caption?}: forwards to
+     * the paired Telegram chat so a Mac-camera motion alert buzzes
+     * the watch. Token auth + lockout already applied upstream;
+     * rate-limited here so a stuck caller can't spam.
+     */
+    private fun notify(context: Context, body: Map<String, Any?>): ApiResponse {
+        NotifyValidation.error(body)?.let {
+            return ApiResponse.error(400, it)
+        }
+        if (!notifyLimiter.allow(System.currentTimeMillis())) {
+            return ApiResponse.error(429,
+                "notify rate limit — max 6 alerts/minute")
+        }
+        val prefs = Prefs(context)
+        if (!prefs.isConfigured()) {
+            return ApiResponse.error(400,
+                "bot not configured on the phone — pair CybermanWatch first")
+        }
+        val text = body["text"].asStr()?.trim()
+        val caption = body["caption"].asStr()?.trim() ?: text
+        val photoB64 = body["photoBase64"].asStr()?.trim()
+        val api = TelegramApi(prefs.botToken)
+        var sentPhoto = false
+        if (!photoB64.isNullOrEmpty()) {
+            val jpeg = try {
+                Base64.decode(photoB64, Base64.DEFAULT)
+            } catch (e: Exception) {
+                return ApiResponse.error(400, "photoBase64 is not valid base64")
+            }
+            sentPhoto = api.sendPhoto(prefs.chatId, jpeg, caption.orEmpty())
+            if (!sentPhoto && text.isNullOrEmpty()) {
+                return ApiResponse.error(502,
+                    "Telegram sendPhoto failed: ${api.lastError}")
+            }
+        }
+        var sentText = false
+        if (!sentPhoto && !text.isNullOrEmpty()) {
+            sentText = api.sendMessage(prefs.chatId, text)
+            if (!sentText) {
+                return ApiResponse.error(502,
+                    "Telegram send failed: ${api.lastError}")
+            }
+        }
+        return ApiResponse.json(200, linkedMapOf<String, Any?>(
+            "ok" to true, "sentPhoto" to sentPhoto, "sentText" to sentText))
+    }
+
     private fun sparkReply(
         query: Map<String, String>,
         body: Map<String, Any?>
@@ -625,6 +779,8 @@ object PhoneApi {
     const val PORT = 8770
     private const val MAX_HEADER_BYTES = 16 * 1024
     private const val MAX_BODY_BYTES = 64 * 1024
+    // /api/notify carries a base64 JPEG snapshot (Mac camera alert).
+    private const val MAX_NOTIFY_BODY_BYTES = 5 * 1024 * 1024
 
     @Volatile var isRunning: Boolean = false
         private set
@@ -799,13 +955,15 @@ object PhoneApi {
                         line.substring(idx + 1).trim()
                 }
             }
+            val path = rawTarget.substringBefore('?')
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+            val maxBody = if (path == "/api/notify") MAX_NOTIFY_BODY_BYTES
+                else MAX_BODY_BYTES
+            if (contentLength < 0 || contentLength > maxBody) {
                 writeResponse(client, ApiResponse.error(413, "body too large"))
                 return
             }
             val bodyBytes = readExactly(input, contentLength)
-            val path = rawTarget.substringBefore('?')
             val query = parseQuery(rawTarget.substringAfter('?', ""))
             val body = if (bodyBytes.isEmpty()) emptyMap() else try {
                 MiniJson.parse(String(bodyBytes, Charsets.UTF_8)).asMap()

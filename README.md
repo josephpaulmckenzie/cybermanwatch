@@ -54,6 +54,36 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 2.0.0:** just install it over 1.9.0 — same signing
+> key, no uninstall, settings/pairing carry over. New: **security
+> camera**. `camera arm` (rear) / `camera arm front` turns the phone
+> into a motion detector: movement buzzes your watch with a snapshot
+> (max 1 alert/min, 2 consecutive motion samples required, lights
+> switching on/off are filtered out), and the snapshot is saved to
+> CybermanServer `/files/` when reachable (the caption says honestly
+> if that save failed). `camera off` disarms, `camera status`
+> reports armed/facing/alerts/last motion; main menu appends
+> **11 📹 Security** (nothing renumbered) and there's a **Security
+> camera** card in the app with arm/disarm + sensitivity
+> (low/medium/high). **Off by default, explicit arm only** — but if
+> you leave it armed, it re-arms when the bridge restarts (that's
+> the point of a security camera; disarm explicitly). Command
+> Center v1.3 can arm/disarm it and watch **live view** over home
+> Wi-Fi (`/api/camera/*` on the phone API, same token + lockout;
+> live view auto-stops after ~60s without polling). New
+> `POST /api/notify` lets Command Center's **Mac camera** buzz your
+> watch with a snapshot. Honest limits: the camera running
+> continuously drains battery and warms the phone — **keep it
+> plugged in while armed**; Android shows the camera dot the whole
+> time; **no audio is ever recorded**; low light = weak detection
+> (no night vision); pets/curtains/TV flicker can false-positive.
+> Never port-forward the phone API. Also new: **music player
+> support** — `replay` restarts the current song (seek-to-start
+> where the app supports it, Pandora included), `volume 50` sets
+> an absolute level, and `/api/music/nowplaying` feeds Command
+> Center v1.3's player (title/artist/album/progress/album art
+> when the app provides it) + LRCLIB lyrics.
+>
 > **Upgrading to 1.9.0:** just install it over 1.8.0 — same signing
 > key, no uninstall, settings/pairing carry over, no Mac agent
 > change needed. New: **Command Center phone API** — a
@@ -500,9 +530,14 @@ clipboard-history logic (cap/dedupe/search/restore parsing,
 pick/clear session, SMS-vs-clips-vs-menu follow-up priority),
 v1.9 phone-API auth/hash/lockout/routing/confirmed-send refusal/
 lights+music mapping, and CybermanServer command parsing +
-status/files JSON formatting
-— 224 tests.
-Version 1.9.0
-(versionCode 17), signed with the preserved key at
+status/files JSON formatting, and v2.0 security-camera
+motion diff (synthetic frames incl. global-brightness rejection),
+alert gate cooldown, camera command parsing/routing, menu
+append, camera/notify API routing + notify validation/limiting,
+CybermanServer upload-name parsing, now-playing
+position/art logic, and replay/volume parsing
+— 242 tests.
+Version 2.0.0
+(versionCode 18), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

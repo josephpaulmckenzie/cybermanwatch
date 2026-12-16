@@ -30,8 +30,10 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * v1.6 phone-side extras: clipboard, camera, battery guardian.
  * Pure decision/format logic (ClipText, BatteryLogic) is unit-tested;
- * the Android glue below it is thin. Camera only ever fires on an
- * explicit paired-chat 'photo' command — never on a timer or trigger.
+ * the Android glue below it is thin. One-shot camera capture fires
+ * only on an explicit 'photo' command / API call; the v2.0 security
+ * camera (SecurityCamera.kt) runs continuously only while Joseph
+ * has explicitly armed it or started live view.
  */
 
 /** Watch-safe clipboard text: Telegram caps messages at 4096 chars. */

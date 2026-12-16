@@ -18,9 +18,13 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Camera: only for the explicit paired-chat 'photo' command (v1.6).
-         Runtime permission is requested in-app (Step 3); nothing captures
-         without both the grant and a command from the paired chat. -->
+    <!-- Camera: explicit paired-chat 'photo' command (v1.6) and the
+         security camera (v2.0: motion alerts + Command Center live
+         view). Runtime permission is requested in-app (Step 3);
+         nothing captures without the grant AND an explicit arm /
+         photo command / token-authenticated API call. Armed state
+         is off by default, persisted only after an explicit arm,
+         and always visible in the app + 'camera status'. No audio. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />

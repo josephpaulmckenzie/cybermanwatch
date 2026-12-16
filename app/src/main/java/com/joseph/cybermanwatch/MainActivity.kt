@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     private lateinit var serverHostField: EditText
     private lateinit var serverPortField: EditText
     private lateinit var serverStatusLabel: TextView
+    private lateinit var cameraStatusLabel: TextView
     private lateinit var bridgePill: TextView
     private lateinit var accessPill: TextView
     private val pairing = PairingManager()
@@ -610,6 +611,46 @@ class MainActivity : Activity() {
             addView(serverStatusLabel)
         })
 
+        // ---- Security camera (v2.0) -----------------------------------
+        root.addView(card("📹", "Security camera",
+            "Motion alerts + live view") {
+            addView(bodyText(
+                "Turn this phone into a security camera. Armed, it " +
+                    "watches for motion and buzzes your watch with a " +
+                    "snapshot (max 1 alert/min), saving snapshots to " +
+                    "CybermanServer /files/. Command Center on your Mac " +
+                    "can also arm it and watch live. From the wrist: " +
+                    "'camera arm', 'camera arm front', 'camera off', " +
+                    "'camera status'. Off by default; if you leave it " +
+                    "armed it re-arms when the bridge restarts. No " +
+                    "audio is ever recorded. Android shows the camera " +
+                    "dot while it runs, and it drains battery / warms " +
+                    "the phone — keep it plugged in while armed."
+            ))
+            cameraStatusLabel = infoBlock("", mono = true, size = 13.5f)
+            addView(cameraStatusLabel)
+            addView(primaryButton("Arm rear camera") { armCamera(false) })
+            addView(secondaryButton("Arm front camera") { armCamera(true) })
+            addView(secondaryButton("Disarm") {
+                SecurityCamera.disarm(this@MainActivity)
+                toast("Security camera disarmed.")
+                refreshStatus()
+            })
+            addView(bodyText("Motion sensitivity (applies immediately):"))
+            addView(secondaryButton("Sensitivity: low") {
+                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.LOW)
+                refreshStatus()
+            })
+            addView(secondaryButton("Sensitivity: medium") {
+                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.MEDIUM)
+                refreshStatus()
+            })
+            addView(secondaryButton("Sensitivity: high") {
+                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.HIGH)
+                refreshStatus()
+            })
+        })
+
         // ---- Talk to Spark --------------------------------------------
         root.addView(card("✦", "Talk to Spark (optional)", "Ask Spark from your wrist") {
             addView(bodyText(
@@ -655,6 +696,7 @@ class MainActivity : Activity() {
                     "clips — clipboard history (number restores)\n" +
                     "clips <word> · clip restore <n> · clips clear\n" +
                     "photo / photo front — phone camera\n" +
+                    "camera arm / arm front / off / status — security\n" +
                     "texts · texts <name> — read texts\n" +
                     "text <name> <message> — send text (yes/no first)\n" +
                     "text reply <message> — answer last texter\n" +
@@ -952,6 +994,9 @@ class MainActivity : Activity() {
             append("Command Center API: ")
                 .append(PhoneApi.statusText(this@MainActivity))
         }
+        if (::cameraStatusLabel.isInitialized) {
+            cameraStatusLabel.text = SecurityCamera.status().format()
+        }
         if (::apiStatusLabel.isInitialized) {
             apiStatusLabel.text = buildString {
                 append("Phone IP: ")
@@ -1170,6 +1215,29 @@ class MainActivity : Activity() {
                 "the old topic no longer works.")
         } catch (e: Exception) {
             toast("⚠️ Couldn't save relay topic: ${e.message}")
+        }
+    }
+
+    private fun armCamera(front: Boolean) {
+        if (!CameraCapture.hasPermission(this)) {
+            toast("Grant camera access first (Step 3 — Permissions).")
+            return
+        }
+        if (!BridgeService.isRunning) {
+            toast("Start the bridge first (Step 4) so alerts can buzz your watch.")
+            return
+        }
+        // Session open can take a moment; keep the UI responsive.
+        thread(name = "arm-camera", isDaemon = true) {
+            val err = SecurityCamera.arm(this, front)
+            runOnUiThread {
+                toast(
+                    if (err == null)
+                        "📹 Security camera ARMED (${if (front) "front" else "rear"})."
+                    else "📹 Couldn't arm: $err"
+                )
+                refreshStatus()
+            }
         }
     }
 

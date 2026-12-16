@@ -54,6 +54,9 @@ class BridgeService : Service() {
         // Command Center phone API (v1.9) shares this handler; it only
         // actually listens while the bridge runs + toggle is on.
         PhoneApi.registerHandler(this, handler)
+        // Security camera (v2.0) claims the camera FGS type the same
+        // way one-shot photo does.
+        SecurityCamera.init(this) { startForegroundWithNotification() }
         // Warm the AiDot cache in the background so the first lights
         // command doesn't pay the cold cloud-login cost.
         AiDotController.prewarm(this)
@@ -78,6 +81,9 @@ class BridgeService : Service() {
             // Start the phone API if Joseph enabled it (no-op if off;
             // bind failure is recorded, never crashes the bridge).
             PhoneApi.refresh(this)
+            // Re-arm the security camera if Joseph left it armed
+            // (persisted flag; default off, explicit arm only).
+            SecurityCamera.restoreOnBridgeStart(this)
             // Re-arm a persisted lights timer (fires at once if overdue).
             LightScheduler.rearmOnBridgeStart(this)
             // Register the bot command list (fire-and-forget) so clients
@@ -105,6 +111,9 @@ class BridgeService : Service() {
         relayWorker?.interrupt()
         batteryWorker?.interrupt()
         PhoneApi.unregisterHandler()
+        // Camera off with the bridge; persisted armed flag survives
+        // so the next bridge start re-arms.
+        SecurityCamera.onBridgeStop()
         try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
     }
@@ -343,6 +352,8 @@ class BridgeService : Service() {
             "music", "controls", "remote" -> MenuScreen.MUSIC
             "phone" -> MenuScreen.PHONE
             "mac" -> if (trimmed.contains(' ')) null else MenuScreen.MAC
+            "security", "seccam" ->
+                if (trimmed.contains(' ')) null else MenuScreen.CAMERA
             else -> null
         }
         if (section != null) {

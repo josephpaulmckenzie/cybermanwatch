@@ -25,11 +25,11 @@ sed 's|<manifest |<manifest package="com.joseph.cybermanwatch" |' \
   -R "$OUT/res.zip" --auto-add-overlay \
   --manifest "$OUT/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 17 --version-name 1.9.0
+  --version-code 18 --version-name 2.0.0
 
 # 2. Compile Kotlin sources
 find app/src/main/java -name '*.kt' > "$OUT/sources.txt"
-"$KOTLINC_HOME/bin/kotlinc" @"$OUT/sources.txt" \
+"$KOTLINC_HOME/bin/kotlinc" -J-Xmx3g @"$OUT/sources.txt" \
   -classpath "$ANDROID_JAR" \
   -jvm-target 17 \
   -d "$OUT/classes.jar"

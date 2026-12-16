@@ -221,6 +221,26 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_SERVER_PORT, 8000)
         set(value) = sp.edit().putInt(KEY_SERVER_PORT, value).apply()
 
+    // --- Security camera (v2.0, default OFF, explicit arm only) ---
+
+    /**
+     * Persisted armed flag: an armed camera re-arms when the bridge
+     * restarts. Only ever set by an explicit arm command/button/API
+     * call; disarming clears it. commit() so a crash right after
+     * arming doesn't lose the state.
+     */
+    var cameraArmed: Boolean
+        get() = sp.getBoolean(KEY_CAMERA_ARMED, false)
+        set(value) { sp.edit().putBoolean(KEY_CAMERA_ARMED, value).commit() }
+
+    var cameraFront: Boolean
+        get() = sp.getBoolean(KEY_CAMERA_FRONT, false)
+        set(value) = sp.edit().putBoolean(KEY_CAMERA_FRONT, value).apply()
+
+    var cameraSensitivity: String
+        get() = sp.getString(KEY_CAMERA_SENSITIVITY, "MEDIUM") ?: "MEDIUM"
+        set(value) = sp.edit().putString(KEY_CAMERA_SENSITIVITY, value).apply()
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -306,6 +326,9 @@ class Prefs(context: Context) {
         private const val KEY_PHONE_API_TOKEN_HASH = "phone_api_token_hash"
         private const val KEY_SERVER_HOST = "cybermanserver_host"
         private const val KEY_SERVER_PORT = "cybermanserver_port"
+        private const val KEY_CAMERA_ARMED = "security_camera_armed"
+        private const val KEY_CAMERA_FRONT = "security_camera_front"
+        private const val KEY_CAMERA_SENSITIVITY = "security_camera_sensitivity"
         const val DEFAULT_SERVER_HOST = "192.168.254.82"
     }
 }

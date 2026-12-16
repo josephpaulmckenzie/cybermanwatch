@@ -123,6 +123,19 @@ object ServerFormat {
             append("\nDownload: http://").append(hostPort).append("/files/")
         }
     }
+
+    /**
+     * Final saved name from the upload-complete page (first
+     * /files/<name> link), URL-decoded; null if not recognisable.
+     */
+    fun uploadedName(html: String): String? {
+        val m = Regex("""href="/files/([^"]+)"""").find(html) ?: return null
+        return try {
+            java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
+        } catch (e: Exception) {
+            m.groupValues[1]
+        }
+    }
 }
 
 /** Blocking LAN client for CybermanServer. Never throws. */
@@ -146,6 +159,45 @@ class CybermanServerClient(
         return ServerFormat.files(body, hostPort)
             ?: "🖥 CybermanServer answered, but not with a file list. " +
                 "Update it with server-v3.py, then try 'server files' again."
+    }
+
+    /**
+     * Uploads a JPEG snapshot to /files/upload (multipart, field
+     * "file" — server-v3.py). Returns the final saved filename
+     * (server renames on collision, never overwrites), or null when
+     * unreachable/rejected. Best-effort: callers report honestly.
+     */
+    fun uploadSnapshot(filename: String, jpeg: ByteArray): String? {
+        val boundary = "----CybermanWatch" + System.nanoTime()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$hostPort/files/upload").openConnection()
+                as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty(
+                    "Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            conn.outputStream.use { out ->
+                out.write(("--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"file\"; " +
+                    "filename=\"$filename\"\r\n" +
+                    "Content-Type: image/jpeg\r\n\r\n")
+                    .toByteArray(Charsets.UTF_8))
+                out.write(jpeg)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            if (conn.responseCode !in 200..299) return null
+            val html = conn.inputStream.bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            ServerFormat.uploadedName(html) ?: filename
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun unreachable(): String =

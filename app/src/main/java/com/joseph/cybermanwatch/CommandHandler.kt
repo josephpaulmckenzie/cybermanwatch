@@ -45,6 +45,9 @@ class CommandHandler(private val context: Context) {
                 Command.TOGGLE -> mediaAction("toggle")
                 Command.NEXT -> mediaAction("next")
                 Command.PREV -> mediaAction("prev")
+                Command.REPLAY -> replay()
+                Command.VOL_SET -> setVolumePercent(
+                    parsed.argument.toIntOrNull() ?: -1)
                 Command.VOL_UP -> volume(raise = true)
                 Command.VOL_DOWN -> volume(raise = false)
                 Command.RING -> ring()
@@ -65,6 +68,7 @@ class CommandHandler(private val context: Context) {
                 Command.TEXT -> text(parsed.argument)
                 Command.TEXTS -> texts(parsed.argument)
                 Command.SERVER -> server(parsed.argument)
+                Command.SECURITY -> security(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
@@ -210,6 +214,126 @@ class CommandHandler(private val context: Context) {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         return "🎵 ${action.replaceFirstChar { it.uppercase() }} (sent media key)"
+    }
+
+
+    /**
+     * Replay the current song from the start (Pandora allows it):
+     * seekTo(0) when the session supports ACTION_SEEK_TO, else
+     * skipToPrevious, else the media-previous key.
+     */
+    private fun replay(): String {
+        val controller = activeController()
+        if (controller != null) {
+            val actions = controller.playbackState?.actions ?: 0L
+            val title = controller.metadata
+                ?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            val suffix = if (!title.isNullOrBlank()) " — $title" else ""
+            return if (actions and PlaybackState.ACTION_SEEK_TO != 0L) {
+                controller.transportControls.seekTo(0)
+                "🔁 Replaying from the start$suffix"
+            } else {
+                controller.transportControls.skipToPrevious()
+                "🔁 Back to start (previous)$suffix"
+            }
+        }
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.dispatchMediaKeyEvent(
+            KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+        audio.dispatchMediaKeyEvent(
+            KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+        return "🔁 Replay (sent media key)"
+    }
+
+    fun setVolumePercent(percent: Int): String {
+        if (percent !in 0..100) return "🔊 Volume must be 0-100."
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val target = (percent * max + 50) / 100
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        val cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return "🔊 Volume $cur/$max"
+    }
+
+    /**
+     * Now-playing snapshot for Command Center's music player.
+     * Album art only when the session provides a bitmap and the
+     * downscaled JPEG stays small; otherwise artOmitted explains.
+     */
+    fun nowPlayingMap(includeArt: Boolean): Map<String, Any?> {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val volCur = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val volMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val out = LinkedHashMap<String, Any?>()
+        out["volume"] = volCur
+        out["volumeMax"] = volMax
+        out["volumePercent"] = if (volMax > 0) volCur * 100 / volMax else 0
+        val controller = activeController()
+        if (controller == null) {
+            out["playing"] = false
+            out["hasSession"] = false
+            return out
+        }
+        val md = controller.metadata
+        val state = controller.playbackState
+        val playing = state?.state == PlaybackState.STATE_PLAYING
+        val duration = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
+        val position = NowPlayingLogic.estimatePositionMs(
+            positionMs = state?.position ?: -1L,
+            lastUpdateElapsedMs = state?.lastPositionUpdateTime ?: 0L,
+            nowElapsedMs = android.os.SystemClock.elapsedRealtime(),
+            speed = state?.playbackSpeed ?: 1f,
+            playing = playing,
+            durationMs = duration
+        )
+        out["hasSession"] = true
+        out["playing"] = playing
+        out["state"] = state?.state ?: PlaybackState.STATE_NONE
+        out["app"] = controller.packageName
+        out["title"] = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        out["artist"] = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        out["album"] = md?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+        out["positionMs"] = if (position >= 0) position else null
+        out["durationMs"] = if (duration > 0) duration else null
+        out["canSeek"] =
+            (state?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO != 0L
+        if (includeArt) {
+            val art = albumArtBase64(md)
+            if (art != null) out["artBase64"] = art
+            else out["artOmitted"] = true
+        }
+        return out
+    }
+
+    private fun albumArtBase64(md: MediaMetadata?): String? {
+        if (md == null) return null
+        val bitmap = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            ?: return null
+        return try {
+            val maxPx = NowPlayingLogic.ART_MAX_PX
+            val scaled = if (bitmap.width > maxPx || bitmap.height > maxPx) {
+                val ratio = minOf(
+                    maxPx.toFloat() / bitmap.width,
+                    maxPx.toFloat() / bitmap.height)
+                android.graphics.Bitmap.createScaledBitmap(
+                    bitmap,
+                    maxOf(1, (bitmap.width * ratio).toInt()),
+                    maxOf(1, (bitmap.height * ratio).toInt()),
+                    true)
+            } else bitmap
+            val baos = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, baos)
+            val b64 = android.util.Base64.encodeToString(
+                baos.toByteArray(), android.util.Base64.NO_WRAP)
+            if (NowPlayingLogic.includeArt(b64.length)) b64 else null
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun volume(raise: Boolean): String {
@@ -533,7 +657,13 @@ class CommandHandler(private val context: Context) {
                 "on your phone, Step 3 — Permissions, tap 'Grant camera " +
                 "access', allow it, then send 'photo' again."
         try { beforePhoto?.invoke() } catch (e: Exception) { }
-        val jpeg = try {
+        // Security camera holds the camera while armed/live: snap
+        // from its session instead of fighting it for the device.
+        val jpeg = if (SecurityCamera.isSessionRunning()) {
+            SecurityCamera.snapshotJpeg() ?: SecurityCamera.frameJpeg()
+                ?: return "📷 Security camera is running but gave no " +
+                    "frame yet — try 'photo' again in a few seconds."
+        } else try {
             CameraCapture.capture(context, front)
         } catch (e: SecurityException) {
             return "📷 Camera permission was denied. Grant it in " +
@@ -563,6 +693,11 @@ class CommandHandler(private val context: Context) {
                     "on the phone, Step 3 — Permissions, Grant camera access")
         }
         try { beforePhoto?.invoke() } catch (e: Exception) { }
+        if (SecurityCamera.isSessionRunning()) {
+            return SecurityCamera.snapshotJpeg() ?: SecurityCamera.frameJpeg()
+                ?: throw IllegalStateException(
+                    "security camera is running but gave no frame yet")
+        }
         return try {
             CameraCapture.capture(context, front)
         } catch (e: SecurityException) {
@@ -592,6 +727,31 @@ class CommandHandler(private val context: Context) {
             ServerCommandParse.Parsed.Files -> client.filesText()
             ServerCommandParse.Parsed.Help -> ServerCommandParse.USAGE
             is ServerCommandParse.Parsed.Invalid -> parsed.message
+        }
+    }
+
+    // --- v2.0: security camera (motion alerts + live view) ---
+
+    private fun security(arg: String): String {
+        return when (val parsed = CameraCommandParse.parse(arg)) {
+            is CameraCommandParse.Parsed.Arm -> {
+                try { beforePhoto?.invoke() } catch (e: Exception) { }
+                val err = SecurityCamera.arm(context, parsed.front)
+                if (err != null) "📹 Couldn't arm: $err"
+                else "📹 Security camera ARMED (${if (parsed.front) "front" else "back"} " +
+                    "camera). Motion will buzz your watch with a snapshot " +
+                    "(max 1 alert/min) and save to CybermanServer. " +
+                    "Keep the phone plugged in. 'camera off' disarms."
+            }
+            CameraCommandParse.Parsed.Disarm -> {
+                val note = SecurityCamera.disarm(context)
+                if (note == null) "📹 Security camera disarmed."
+                else "📹 Security camera is off (it $note)."
+            }
+            CameraCommandParse.Parsed.Status ->
+                SecurityCamera.status().format()
+            CameraCommandParse.Parsed.Help -> CameraCommandParse.USAGE
+            is CameraCommandParse.Parsed.Invalid -> parsed.message
         }
     }
 
@@ -772,6 +932,15 @@ class CommandHandler(private val context: Context) {
             append("CybermanServer: ").append(prefs.serverHost)
                 .append(":").append(prefs.serverPort)
                 .append(" (send 'server status')\n")
+            val cam = SecurityCamera.status()
+            append("Security camera: ").append(
+                when {
+                    cam.armed -> "ARMED (${if (cam.front) "front" else "back"}, " +
+                        "${cam.alertCount} alerts; 'camera off' disarms)"
+                    cam.live -> "live view only"
+                    else -> "off ('camera arm' to start)"
+                }
+            ).append("\n")
             LightScheduler.timerStatus(context)?.let { append(it).append("\n") }
             if (!nowPlaying.isNullOrBlank()) append("Now playing: ").append(nowPlaying)
             else append("Nothing playing.")
@@ -812,6 +981,10 @@ clips <word> — search saved clips
 clip restore <n> / mac clip restore <n> — restore saved clip
 clips clear — wipe clipboard history (asks first)
 photo / photo front — phone camera to watch
+camera arm / camera arm front — security camera motion alerts
+camera off — disarm security camera
+camera status — armed? last motion?
+replay — restart current song
 battery — phone + Mac battery
 texts — read latest texts
 texts <name> — thread with someone
