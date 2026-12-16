@@ -311,4 +311,46 @@ class SecurityCameraTest {
         assertEquals("cyberman-motion-1 copy.jpg", ServerFormat.uploadedName(renamed))
         assertNull(ServerFormat.uploadedName("<html>no links</html>"))
     }
+
+    // ------------------------------------------------ v2.0.2 recovery
+
+    @Test fun retryBackoffCapsAt15s() {
+        assertEquals(2_000L, CameraRecovery.delayForAttempt(0))
+        assertEquals(5_000L, CameraRecovery.delayForAttempt(1))
+        assertEquals(15_000L, CameraRecovery.delayForAttempt(2))
+        assertEquals(15_000L, CameraRecovery.delayForAttempt(9))
+        assertEquals(2_000L, CameraRecovery.delayForAttempt(-1))
+    }
+
+    @Test fun frameStaleness() {
+        // Just started, no frame yet: grace period.
+        assertFalse(CameraRecovery.frameStale(10_000, 0, 14_000))
+        // Started long ago, still no frame: stale.
+        assertTrue(CameraRecovery.frameStale(10_000, 0, 16_000))
+        // Frames flowing recently: fresh even if session is old.
+        assertFalse(CameraRecovery.frameStale(10_000, 100_000, 104_000))
+        assertTrue(CameraRecovery.frameStale(10_000, 100_000, 106_000))
+        assertFalse(CameraRecovery.frameStale(0, 0, 999_999))
+    }
+
+    @Test fun armingStatusIsHonest() {
+        val arming = SecurityCameraStatus(
+            armed = true, live = false, front = false,
+            sensitivity = Sensitivity.MEDIUM, sessionRunning = false,
+            lastMotionAtMs = 0, alertCount = 0,
+            lastError = "camera error 4", lastAlertNote = null,
+            arming = true)
+        val text = arming.format()
+        assertTrue(text, text.contains("ARMING"))
+        assertFalse(text, text.contains("ARMED ("))
+        assertTrue(text, text.contains("camera error 4"))
+    }
+
+    @Test fun cameraErrorCodesSurfaced() {
+        for (code in 1..5) {
+            assertTrue(CameraErrors.message(code),
+                CameraErrors.message(code).contains(code.toString()))
+        }
+        assertTrue(CameraErrors.message(99).contains("99"))
+    }
 }

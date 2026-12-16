@@ -649,6 +649,8 @@ object PhoneApiDispatch {
             "front" to s.front,
             "sensitivity" to s.sensitivity.name.lowercase(),
             "sessionRunning" to s.sessionRunning,
+            "arming" to s.arming,
+            "lastFrameAtMs" to s.lastFrameAtMs,
             "lastMotionAtMs" to s.lastMotionAtMs,
             "alertCount" to s.alertCount,
             "lastError" to s.lastError,

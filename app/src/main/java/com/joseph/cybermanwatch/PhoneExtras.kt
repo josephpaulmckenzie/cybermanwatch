@@ -147,11 +147,11 @@ object PhoneClipboard {
 object CameraErrors {
     fun message(error: Int): String = when (error) {
         // CameraDevice.ERROR_CAMERA_IN_USE
-        1 -> "camera is in use by another app — close it and try 'photo' again"
+        1 -> "camera error 1 (in use by another app) — close it and try again"
         // ERROR_MAX_CAMERAS_IN_USE
-        2 -> "too many cameras open — try 'photo' again in a moment"
+        2 -> "camera error 2 (too many cameras open) — too many cameras open — try 'photo' again in a moment"
         // ERROR_CAMERA_DISABLED
-        3 -> "camera is disabled by device policy"
+        3 -> "camera error 3 (disabled by device policy)"
         // ERROR_CAMERA_DEVICE: fatal device error; on Android 14+ this
         // is also what background capture without the camera
         // foreground-service type returns.
