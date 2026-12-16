@@ -41,7 +41,24 @@ class Prefs(context: Context) {
 
     var serviceEnabled: Boolean
         get() = sp.getBoolean(KEY_ENABLED, false)
-        set(value) = sp.edit().putBoolean(KEY_ENABLED, value).apply()
+        // commit(): if the OEM kills us right after Start/Stop, the
+        // watchdog must read Joseph's actual last choice from disk.
+        set(value) { sp.edit().putBoolean(KEY_ENABLED, value).commit() }
+
+    // --- Bridge keep-alive (v2.0.1) ---
+
+    /** Explicit-stop suppression: watchdog stays quiet until this time. */
+    var watchdogSuppressUntilMs: Long
+        get() = sp.getLong(KEY_WATCHDOG_SUPPRESS, 0L)
+        set(value) { sp.edit().putLong(KEY_WATCHDOG_SUPPRESS, value).commit() }
+
+    var lastRestartReason: String
+        get() = sp.getString(KEY_LAST_RESTART_REASON, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_RESTART_REASON, value).apply()
+
+    var lastRestartAtMs: Long
+        get() = sp.getLong(KEY_LAST_RESTART_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_RESTART_AT, value).apply()
 
     var updateOffset: Long
         get() = sp.getLong(KEY_OFFSET, 0L)
@@ -303,6 +320,9 @@ class Prefs(context: Context) {
         private const val KEY_TOKEN = "bot_token_enc"
         private const val KEY_CHAT_ID = "chat_id"
         private const val KEY_ENABLED = "service_enabled"
+        private const val KEY_WATCHDOG_SUPPRESS = "watchdog_suppress_until_ms"
+        private const val KEY_LAST_RESTART_REASON = "last_restart_reason"
+        private const val KEY_LAST_RESTART_AT = "last_restart_at_ms"
         private const val KEY_OFFSET = "update_offset"
         private const val KEY_DENIED = "denied_packages"
         private const val KEY_ALLOWED = "allowed_packages"

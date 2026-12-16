@@ -14,6 +14,12 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Partial wake lock held ONLY while the bridge foreground
+         service runs (v2.0.1): without it the CPU sleeps between
+         Telegram long-polls when the screen is off and the bridge
+         appears dead. Released on service destroy; 30-min timeout
+         safety net renewed while running. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- AiDot bulb discovery on the home Wi-Fi (UDP broadcast replies). -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -100,6 +106,10 @@
             android:name=".BridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync|camera" />
+
+        <receiver
+            android:name=".BridgeWatchdogReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".SmsSentReceiver"

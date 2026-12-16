@@ -976,6 +976,10 @@ class MainActivity : Activity() {
             }
             append("Notification access: ").append(if (listenerOk) "on" else "OFF — grant it above").append("\n")
             append("Battery optimization exempt: ").append(if (batteryOk) "yes" else "no — recommended").append("\n")
+            append(KeepAlivePolicy.statusLine(
+                BridgeService.isWakeLockHeld, batteryOk,
+                prefs.lastRestartReason, prefs.lastRestartAtMs,
+                System.currentTimeMillis())).append("\n")
             append("DND access: ").append(
                 if (nm.isNotificationPolicyAccessGranted) "granted" else "not granted (optional)"
             ).append("\n")

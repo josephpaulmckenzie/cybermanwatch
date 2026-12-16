@@ -895,6 +895,12 @@ class CommandHandler(private val context: Context) {
             append("✅ CybermanWatch is running.\n")
             BridgeService.lastPollError?.let { append("Telegram: ").append(it).append("\n") }
             append("Notification access: ").append(if (listenerOk) "on" else "OFF").append("\n")
+            append(KeepAlivePolicy.statusLine(
+                BridgeService.isWakeLockHeld,
+                BridgeWatchdog.batteryExempt(context),
+                Prefs(context).lastRestartReason,
+                Prefs(context).lastRestartAtMs,
+                System.currentTimeMillis())).append("\n")
             val batt = PhoneBattery.read(context)
             append("Phone battery: ").append(
                 batt.levelPct?.let { "$it%" + if (batt.charging) " (charging)" else "" }

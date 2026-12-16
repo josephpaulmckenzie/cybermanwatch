@@ -19,6 +19,8 @@ class BootReceiver : BroadcastReceiver() {
         if (prefs.serviceEnabled && prefs.isConfigured()) {
             try {
                 BridgeService.start(context)
+                BridgeWatchdog.schedule(
+                    context, KeepAlivePolicy.WATCHDOG_PERIOD_MS, "watchdog")
             } catch (e: Exception) {
                 // Some OEMs restrict background starts; user can open
                 // the app and tap Start bridge to restart manually.

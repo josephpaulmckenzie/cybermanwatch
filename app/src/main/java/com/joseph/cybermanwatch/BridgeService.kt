@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import kotlin.concurrent.thread
 
 /**
@@ -28,6 +29,8 @@ class BridgeService : Service() {
     private var worker: Thread? = null
     private var relayWorker: Thread? = null
     private var batteryWorker: Thread? = null
+    private var keepAliveWorker: Thread? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var handler: CommandHandler
 
     // Numbered text-menu state (Mercury can't show inline buttons, so
@@ -71,6 +74,10 @@ class BridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        acquireWakeLock()
+        // Watchdog checks in even if this process is later killed.
+        BridgeWatchdog.schedule(
+            this, KeepAlivePolicy.WATCHDOG_PERIOD_MS, "watchdog")
         if (!running) {
             running = true
             isRunning = true
@@ -78,6 +85,7 @@ class BridgeService : Service() {
             worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop(gen) }
             relayWorker = thread(name = "spark-relay", isDaemon = true) { relayLoop(gen) }
             batteryWorker = thread(name = "battery-guardian", isDaemon = true) { batteryLoop(gen) }
+            keepAliveWorker = thread(name = "keep-alive", isDaemon = true) { keepAliveLoop(gen) }
             // Start the phone API if Joseph enabled it (no-op if off;
             // bind failure is recorded, never crashes the bridge).
             PhoneApi.refresh(this)
@@ -103,6 +111,18 @@ class BridgeService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiped from Recents: some OEMs kill the service next.
+        // Watchdog checks shortly after and revives it if Joseph
+        // left the bridge enabled (explicit Stop suppresses this).
+        val prefs = Prefs(this)
+        if (prefs.serviceEnabled && prefs.isConfigured()) {
+            BridgeWatchdog.schedule(
+                this, KeepAlivePolicy.TASK_REMOVED_DELAY_MS, "task removed")
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         running = false
         isRunning = false
@@ -110,12 +130,76 @@ class BridgeService : Service() {
         worker?.interrupt()
         relayWorker?.interrupt()
         batteryWorker?.interrupt()
+        keepAliveWorker?.interrupt()
+        releaseWakeLock()
+        // Unexpected destroy while enabled (OEM kill, crash-restart):
+        // watchdog revives. Explicit Stop sets enabled=false and a
+        // suppression window first, so this stays quiet then.
+        try {
+            val prefs = Prefs(this)
+            if (prefs.serviceEnabled && prefs.isConfigured() &&
+                System.currentTimeMillis() >= prefs.watchdogSuppressUntilMs
+            ) {
+                BridgeWatchdog.schedule(
+                    this, KeepAlivePolicy.DESTROY_DELAY_MS, "service destroyed")
+            }
+        } catch (e: Exception) { }
         PhoneApi.unregisterHandler()
         // Camera off with the bridge; persisted armed flag survives
         // so the next bridge start re-arms.
         SecurityCamera.onBridgeStop()
         try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
+    }
+
+    /**
+     * Partial wake lock: CPU stays awake for Telegram long-polls with
+     * the screen off (the v2.0.1 fix). Held only while the service
+     * runs; 30-min timeout is a safety net, renewed every 10 min.
+     */
+    @Synchronized
+    private fun acquireWakeLock() {
+        try {
+            val wl = wakeLock ?: run {
+                val pm = getSystemService(PowerManager::class.java)
+                pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "CybermanWatch:bridge"
+                ).apply { setReferenceCounted(false) }
+                    .also { wakeLock = it }
+            }
+            wl.acquire(KeepAlivePolicy.WAKE_LOCK_TIMEOUT_MS)
+            isWakeLockHeld = wl.isHeld
+        } catch (e: Exception) {
+            isWakeLockHeld = false
+            android.util.Log.w("CybermanWatch", "wake lock failed", e)
+        }
+    }
+
+    @Synchronized
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (e: Exception) { }
+        isWakeLockHeld = false
+    }
+
+    private fun keepAliveLoop(gen: Int) {
+        while (running && gen == generation) {
+            try {
+                sleepQuietly(KeepAlivePolicy.WAKE_LOCK_RENEW_MS)
+                if (!running || gen != generation) break
+                // Renew before the 30-min timeout safety net expires.
+                synchronized(this) {
+                    try {
+                        wakeLock?.let { if (it.isHeld) it.release() }
+                    } catch (e: Exception) { }
+                }
+                acquireWakeLock()
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) { }
+        }
     }
 
     private fun pollLoop(gen: Int) {
@@ -525,18 +609,34 @@ class BridgeService : Service() {
             private set
         @Volatile var lastPollError: String? = null
             private set
+        @Volatile var isWakeLockHeld: Boolean = false
+            private set
 
         private const val MENU_TTL_MS = 15 * 60 * 1000L
         private const val CHANNEL_ID = "spark_bridge"
         private const val NOTIF_ID = 1001
 
-        fun start(context: Context) {
+        fun start(context: Context, fromWatchdog: Boolean = false) {
+            if (!fromWatchdog) {
+                // A deliberate start clears any stop-suppression.
+                try { Prefs(context).watchdogSuppressUntilMs = 0L }
+                catch (e: Exception) { }
+            }
             val intent = Intent(context, BridgeService::class.java)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
             else context.startService(intent)
         }
 
         fun stop(context: Context) {
+            // Explicit stop (toggle off, pairing): suppress + cancel
+            // the watchdog so it never fights Joseph's choice. A
+            // later deliberate start clears the suppression.
+            try {
+                Prefs(context).watchdogSuppressUntilMs =
+                    System.currentTimeMillis() +
+                        KeepAlivePolicy.STOP_SUPPRESS_MS
+            } catch (e: Exception) { }
+            BridgeWatchdog.cancel(context)
             context.stopService(Intent(context, BridgeService::class.java))
         }
     }
