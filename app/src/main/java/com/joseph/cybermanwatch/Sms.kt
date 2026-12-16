@@ -75,6 +75,26 @@ object SmsText {
     }
 }
 
+/** Reply-per-message eligibility: reply only to the exact sender
+ *  address, never a guessed contact. Group/alphanumeric/blank
+ *  senders cannot be answered by plain SMS here. */
+object SmsReply {
+    fun disabledReason(address: String): String? {
+        val a = address.trim()
+        if (a.isEmpty()) return "No sender address to reply to."
+        if (a.contains(';') || a.contains(','))
+            return "Group message — reply in your Messages app."
+        if (a.any { it.isLetter() })
+            return "Sender ID can't receive replies."
+        if (SmsText.digits(a).length < 3)
+            return "Sender address too short to reply to."
+        if (!a.all { it.isDigit() || it in "+()-. " })
+            return "Sender address can't receive replies."
+        return null
+    }
+    fun replyable(address: String): Boolean = disabledReason(address) == null
+}
+
 object ContactMatcher {
     fun normalize(s: String): String =
         s.lowercase().replace('’', '\'')
@@ -303,7 +323,9 @@ data class SmsItem(
     val senderLabel: String,
     val timeLabel: String,
     val body: String,
-    val outgoing: Boolean = false
+    val outgoing: Boolean = false,
+    /** Exact sender address for reply; display stays masked/name. */
+    val address: String = ""
 )
 
 object SmsFormat {
@@ -429,7 +451,8 @@ object SmsStore {
                         SmsItem(
                             nameFor(context, address),
                             timeLabel(c.getLong(2)),
-                            c.getString(1).orEmpty()
+                            c.getString(1).orEmpty(),
+                            address = address
                         )
                     )
                 }
@@ -480,7 +503,8 @@ object SmsStore {
                             candidate.name,
                             timeLabel(c.getLong(2)),
                             c.getString(1).orEmpty(),
-                            outgoing = c.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT
+                            outgoing = c.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT,
+                            address = candidate.number
                         )
                     )
                 }

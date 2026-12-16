@@ -196,6 +196,17 @@ class SmsTest {
         assertTrue(SmsFormat.inbox(emptyList()).contains("No text"))
     }
 
+    @Test fun replyEligibilityExactSenderOnly() {
+        assertTrue(SmsReply.replyable("+1 555-010-1234"))
+        assertTrue(SmsReply.replyable("40404")) // short code
+        assertFalse(SmsReply.replyable(""))
+        assertFalse(SmsReply.replyable("5550101234;5550109999")) // group
+        assertFalse(SmsReply.replyable("BANK-ALERTS")) // sender ID
+        assertTrue(SmsReply.disabledReason("BANK-ALERTS")!!
+            .contains("can't receive"))
+        assertTrue(SmsReply.disabledReason("")!!.contains("No sender"))
+    }
+
     // --- Menu appends (existing numbering untouched) ---
 
     @Test fun menuAppendsTexts() {

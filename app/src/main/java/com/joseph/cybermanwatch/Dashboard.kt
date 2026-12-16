@@ -1673,20 +1673,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(4))
         }
-        if (items.isEmpty()) {
-            container.addView(text("No texts found.", 15f, textMuted))
-        }
-        for (item in items) {
-            container.addView(text(
-                "${item.senderLabel} · ${item.timeLabel}",
-                13f, accent, bold = true))
-            container.addView(text(item.body, 15f, textMain).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            })
-        }
+        // Compose fields first so per-message Reply can fill them;
+        // they are added to the layout after the message list.
         val toField = EditText(activity).apply {
             hint = "To: name or number"
             inputType = InputType.TYPE_CLASS_TEXT
@@ -1698,17 +1686,96 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE
             setTextColor(textMain); setHintTextColor(textHint)
         }
+        // Exact reply target (real address) held apart from the
+        // displayed masked/name label in toField.
+        var replyTarget: SmsCandidate? = null
+        var replyLabel = ""
+        val replyBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        val replyBarText = text("", 14f, accent, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun clearReply() {
+            replyTarget = null; replyLabel = ""
+            replyBar.visibility = View.GONE
+            toField.setText(""); toField.hint = "To: name or number"
+            msgField.hint = "Message"
+        }
+        replyBar.addView(replyBarText)
+        replyBar.addView(btn("Clear") { clearReply() })
+        toField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+            override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {
+                // Manual edit drops the exact reply target: never
+                // send to a hidden address the label no longer shows.
+                if (replyTarget != null && c.toString() != replyLabel) {
+                    replyTarget = null; replyLabel = ""
+                    replyBar.visibility = View.GONE
+                    msgField.hint = "Message"
+                }
+            }
+            override fun afterTextChanged(e: Editable?) {}
+        })
+        val scroll = ScrollView(activity)
+        if (items.isEmpty()) {
+            container.addView(text("No texts found.", 15f, textMuted))
+        }
+        for (item in items) {
+            container.addView(text(
+                "${item.senderLabel} · ${item.timeLabel}",
+                13f, accent, bold = true))
+            container.addView(text(item.body, 15f, textMain))
+            val reason = SmsReply.disabledReason(item.address)
+            val row = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            row.addView(btn("Reply") {
+                if (reason == null) {
+                    replyTarget = SmsCandidate(item.senderLabel, item.address)
+                    replyLabel = item.senderLabel
+                    toField.setText(replyLabel)
+                    msgField.hint = "Reply to ${item.senderLabel}"
+                    replyBarText.text = "Replying to ${item.senderLabel}"
+                    replyBar.visibility = View.VISIBLE
+                    msgField.requestFocus()
+                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                }
+            }.apply {
+                isEnabled = reason == null
+                alpha = if (reason == null) 1f else 0.45f
+            })
+            if (reason != null) {
+                row.addView(text(reason, 13f, textMuted).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply { leftMargin = dp(10) }
+                })
+            }
+            container.addView(row)
+        }
+        container.addView(replyBar)
         container.addView(toField)
         container.addView(msgField)
-        val scroll = ScrollView(activity).apply { addView(container) }
+        scroll.addView(container)
         AlertDialog.Builder(activity)
             .setTitle("Texts")
             .setView(scroll)
             .setPositiveButton("Send…") { _, _ ->
                 val to = toField.text.toString().trim()
                 val msg = msgField.text.toString().trim()
-                if (to.isEmpty() || msg.isEmpty()) {
+                val exact = replyTarget
+                if (msg.isEmpty() || (exact == null && to.isEmpty())) {
                     toast("Fill in who it's to and the message.")
+                } else if (exact != null) {
+                    // Explicit confirmation, exact sender address.
+                    confirmText(exact, msg)
                 } else {
                     resolveAndConfirmText(to, msg)
                 }

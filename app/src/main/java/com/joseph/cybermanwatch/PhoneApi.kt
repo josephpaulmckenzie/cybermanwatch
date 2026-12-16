@@ -466,7 +466,13 @@ object PhoneApiDispatch {
                 "from" to it.senderLabel,
                 "at" to it.timeLabel,
                 "body" to it.body,
-                "outgoing" to it.outgoing
+                "outgoing" to it.outgoing,
+                // Exact address so dashboards can reply to this
+                // sender; UIs display from/masked, never log it.
+                "address" to it.address,
+                "masked" to SmsText.mask(it.address),
+                "replyable" to SmsReply.replyable(it.address),
+                "replyDisabledReason" to (SmsReply.disabledReason(it.address) ?: "")
             )
         }
 
@@ -497,7 +503,7 @@ object PhoneApiDispatch {
     private fun resolveTarget(context: Context, to: String): Target {
         val trimmed = to.trim()
         val digits = SmsText.digits(trimmed)
-        val looksLikeNumber = digits.length >= 7 &&
+        val looksLikeNumber = digits.length >= 3 &&
             trimmed.all { it.isDigit() || it in "+()-. " }
         val contacts = SmsStore.contacts(context)
         if (looksLikeNumber) {
