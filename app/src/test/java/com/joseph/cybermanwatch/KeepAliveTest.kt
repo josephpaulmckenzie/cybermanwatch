@@ -48,6 +48,38 @@ class KeepAliveTest {
             KeepAlivePolicy.nextDelayMs(1_000L, 61_000L))
     }
 
+    @Test fun watchdogBeatsTenMinuteScreenOffDeath() {
+        assertTrue(KeepAlivePolicy.WATCHDOG_PERIOD_MS <= 4 * 60_000L)
+        assertTrue(KeepAlivePolicy.HEARTBEAT_MS <= 60_000L)
+    }
+
+    @Test fun exactAlarmPolicy() {
+        assertTrue(KeepAlivePolicy.useExactAlarm(30, false))
+        assertTrue(KeepAlivePolicy.useExactAlarm(34, true))
+        assertFalse(KeepAlivePolicy.useExactAlarm(34, false))
+    }
+
+    @Test fun exitReasonsArePlainWords() {
+        assertEquals("low memory kill", KeepAlivePolicy.exitReasonName(3))
+        assertEquals("user force-stopped it",
+            KeepAlivePolicy.exitReasonName(10))
+        assertEquals("excessive resource use",
+            KeepAlivePolicy.exitReasonName(9))
+        assertTrue(KeepAlivePolicy.exitReasonName(99).contains("99"))
+    }
+
+    @Test fun diagnosticsShowGapAndExit() {
+        val now = 10_000_000L
+        val line = KeepAlivePolicy.diagnosticsLine(
+            exactAlarmGranted = false,
+            lastAliveMs = now - 30_000L,
+            lastGapMs = 42 * 60_000L, lastGapAtMs = now - 60_000L,
+            lastExitSummary = "low memory kill 1h ago", nowMs = now)
+        assertTrue(line.contains("NOT granted"))
+        assertTrue(line.contains("Last dead gap: 42m"))
+        assertTrue(line.contains("Previous process death: low memory"))
+    }
+
     @Test fun statusLineIsHonest() {
         val line = KeepAlivePolicy.statusLine(
             wakeLockHeld = true, batteryExempt = false,

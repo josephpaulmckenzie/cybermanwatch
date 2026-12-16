@@ -60,6 +60,26 @@ class Prefs(context: Context) {
         get() = sp.getLong(KEY_LAST_RESTART_AT, 0L)
         set(value) = sp.edit().putLong(KEY_LAST_RESTART_AT, value).apply()
 
+    // --- v2.0.4 diagnostics ---
+    /** Heartbeat: persisted every minute while the bridge runs. */
+    var lastAliveMs: Long
+        get() = sp.getLong(KEY_LAST_ALIVE, 0L)
+        set(value) { sp.edit().putLong(KEY_LAST_ALIVE, value).commit() }
+
+    /** Longest recent dead gap (ms) seen at bridge start. */
+    var lastGapMs: Long
+        get() = sp.getLong(KEY_LAST_GAP, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_GAP, value).apply()
+
+    var lastGapAtMs: Long
+        get() = sp.getLong(KEY_LAST_GAP_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_LAST_GAP_AT, value).apply()
+
+    /** ApplicationExitInfo summary of the previous process death. */
+    var lastExitSummary: String
+        get() = sp.getString(KEY_LAST_EXIT, "") ?: ""
+        set(value) = sp.edit().putString(KEY_LAST_EXIT, value).apply()
+
     var updateOffset: Long
         get() = sp.getLong(KEY_OFFSET, 0L)
         // commit(), not apply(): the offset is the duplicate-execution
@@ -323,6 +343,10 @@ class Prefs(context: Context) {
         private const val KEY_WATCHDOG_SUPPRESS = "watchdog_suppress_until_ms"
         private const val KEY_LAST_RESTART_REASON = "last_restart_reason"
         private const val KEY_LAST_RESTART_AT = "last_restart_at_ms"
+        private const val KEY_LAST_ALIVE = "last_alive_ms"
+        private const val KEY_LAST_GAP = "last_gap_ms"
+        private const val KEY_LAST_GAP_AT = "last_gap_at_ms"
+        private const val KEY_LAST_EXIT = "last_exit_summary"
         private const val KEY_OFFSET = "update_offset"
         private const val KEY_DENIED = "denied_packages"
         private const val KEY_ALLOWED = "allowed_packages"

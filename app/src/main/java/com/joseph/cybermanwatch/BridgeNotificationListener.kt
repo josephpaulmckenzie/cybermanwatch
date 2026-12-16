@@ -47,6 +47,34 @@ class BridgeNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
+        reviveBridgeIfDead("notification listener connected")
+    }
+
+    /**
+     * v2.0.4: the system keeps this listener bound even when the OEM
+     * kills the bridge process. Any notification (or a rebind) is a
+     * chance to revive a dead bridge Joseph left enabled — much
+     * sooner than the watchdog alarm. Explicit Stop is respected.
+     */
+    private fun reviveBridgeIfDead(reason: String) {
+        try {
+            if (BridgeService.isRunning) return
+            val prefs = Prefs(this)
+            if (!prefs.serviceEnabled || !prefs.isConfigured()) return
+            if (System.currentTimeMillis() < prefs.watchdogSuppressUntilMs)
+                return
+            BridgeService.start(this, fromWatchdog = true)
+            prefs.lastRestartReason = reason
+            prefs.lastRestartAtMs = System.currentTimeMillis()
+        } catch (e: Exception) {
+            // Background FGS start may be refused; watchdog still tries.
+            try {
+                val prefs = Prefs(this)
+                prefs.lastRestartReason =
+                    "$reason (start refused: ${e.javaClass.simpleName})"
+                prefs.lastRestartAtMs = System.currentTimeMillis()
+            } catch (ignored: Exception) { }
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -70,6 +98,7 @@ class BridgeNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        reviveBridgeIfDead("notification arrived")
         try {
             handle(sbn)
         } catch (e: Exception) {

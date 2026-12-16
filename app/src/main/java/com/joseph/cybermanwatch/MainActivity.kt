@@ -399,6 +399,22 @@ class MainActivity : Activity() {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }
             })
+            addView(secondaryButton("Grant exact alarms (keeps bridge alive screen-off)") {
+                // Android 12+: Settings -> Apps -> CybermanWatch ->
+                // Alarms & reminders -> Allow. This opens that page.
+                try {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        startActivity(Intent(
+                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:$packageName")))
+                    } else {
+                        toast("Exact alarms are automatic on this Android.")
+                    }
+                } catch (e: Exception) {
+                    toast("Open Settings → Apps → CybermanWatch → " +
+                        "Alarms & reminders → Allow")
+                }
+            })
             addView(secondaryButton("Grant Do Not Disturb access (optional, for 'dnd' command)") {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
             })
@@ -979,6 +995,11 @@ class MainActivity : Activity() {
             append(KeepAlivePolicy.statusLine(
                 BridgeService.isWakeLockHeld, batteryOk,
                 prefs.lastRestartReason, prefs.lastRestartAtMs,
+                System.currentTimeMillis())).append("\n")
+            append(KeepAlivePolicy.diagnosticsLine(
+                BridgeWatchdog.exactAlarmGranted(this@MainActivity),
+                prefs.lastAliveMs, prefs.lastGapMs, prefs.lastGapAtMs,
+                prefs.lastExitSummary,
                 System.currentTimeMillis())).append("\n")
             append("DND access: ").append(
                 if (nm.isNotificationPolicyAccessGranted) "granted" else "not granted (optional)"

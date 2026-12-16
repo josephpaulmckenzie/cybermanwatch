@@ -75,6 +75,17 @@ class BridgeService : Service() {
             return START_NOT_STICKY
         }
         acquireWakeLock()
+        // v2.0.4 diagnostics: how long were we dead, and why?
+        try {
+            val prefs = Prefs(this)
+            val now = System.currentTimeMillis()
+            if (prefs.lastAliveMs > 0L && now - prefs.lastAliveMs > 180_000L) {
+                prefs.lastGapMs = now - prefs.lastAliveMs
+                prefs.lastGapAtMs = now
+            }
+            prefs.lastAliveMs = now
+            BridgeWatchdog.recordLastExit(this)
+        } catch (e: Exception) { }
         // Watchdog checks in even if this process is later killed.
         BridgeWatchdog.schedule(
             this, KeepAlivePolicy.WATCHDOG_PERIOD_MS, "watchdog")
@@ -185,17 +196,41 @@ class BridgeService : Service() {
     }
 
     private fun keepAliveLoop(gen: Int) {
+        // v2.0.4: tick every 30s instead of sleeping 10 min. The old
+        // loop slept WAKE_LOCK_RENEW_MS in one Thread.sleep; if the
+        // OEM froze/deferred that thread screen-off, renewal (and any
+        // sign of life) silently stopped. Now: heartbeat persisted
+        // every minute (gap evidence), wake lock re-acquired the
+        // moment it is found unheld, full renew every 10 min.
+        var lastHeartbeat = 0L
+        var lastRenew = System.currentTimeMillis()
         while (running && gen == generation) {
             try {
-                sleepQuietly(KeepAlivePolicy.WAKE_LOCK_RENEW_MS)
+                sleepQuietly(30_000L)
                 if (!running || gen != generation) break
-                // Renew before the 30-min timeout safety net expires.
-                synchronized(this) {
-                    try {
-                        wakeLock?.let { if (it.isHeld) it.release() }
-                    } catch (e: Exception) { }
+                val now = System.currentTimeMillis()
+                val held = try { wakeLock?.isHeld == true }
+                    catch (e: Exception) { false }
+                if (!held) {
+                    android.util.Log.w("CybermanWatch",
+                        "wake lock found unheld; re-acquiring")
+                    acquireWakeLock()
+                    lastRenew = now
+                } else if (now - lastRenew >=
+                    KeepAlivePolicy.WAKE_LOCK_RENEW_MS) {
+                    synchronized(this) {
+                        try {
+                            wakeLock?.let { if (it.isHeld) it.release() }
+                        } catch (e: Exception) { }
+                    }
+                    acquireWakeLock()
+                    lastRenew = now
                 }
-                acquireWakeLock()
+                if (now - lastHeartbeat >= KeepAlivePolicy.HEARTBEAT_MS) {
+                    try { Prefs(this).lastAliveMs = now }
+                    catch (e: Exception) { }
+                    lastHeartbeat = now
+                }
             } catch (e: InterruptedException) {
                 break
             } catch (e: Exception) { }

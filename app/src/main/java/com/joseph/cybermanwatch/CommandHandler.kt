@@ -901,6 +901,12 @@ class CommandHandler(private val context: Context) {
                 Prefs(context).lastRestartReason,
                 Prefs(context).lastRestartAtMs,
                 System.currentTimeMillis())).append("\n")
+            val diagPrefs = Prefs(context)
+            append(KeepAlivePolicy.diagnosticsLine(
+                BridgeWatchdog.exactAlarmGranted(context),
+                diagPrefs.lastAliveMs, diagPrefs.lastGapMs,
+                diagPrefs.lastGapAtMs, diagPrefs.lastExitSummary,
+                System.currentTimeMillis())).append("\n")
             val batt = PhoneBattery.read(context)
             append("Phone battery: ").append(
                 batt.levelPct?.let { "$it%" + if (batt.charging) " (charging)" else "" }

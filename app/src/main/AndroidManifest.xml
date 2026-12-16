@@ -20,6 +20,11 @@
          appears dead. Released on service destroy; 30-min timeout
          safety net renewed while running. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- v2.0.4 watchdog: exact alarms so a killed bridge revives in
+         minutes, not whenever Doze feels like it. User-granted in
+         system settings (app prompts with a button); inexact
+         fallback if not granted. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- AiDot bulb discovery on the home Wi-Fi (UDP broadcast replies). -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
