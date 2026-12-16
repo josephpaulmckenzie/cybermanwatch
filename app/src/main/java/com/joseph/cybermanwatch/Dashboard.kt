@@ -40,6 +40,60 @@ import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
+/** Wrapping row: children flow left-to-right and wrap to the next
+ *  line instead of being squeezed (v2.1.1: Lock/Lights button text
+ *  wrapped vertically inside half-width cards). */
+class FlowLayout(context: android.content.Context) :
+    ViewGroup(context) {
+    override fun onMeasure(wSpec: Int, hSpec: Int) {
+        val maxW = MeasureSpec.getSize(wSpec) - paddingLeft - paddingRight
+        var x = 0; var y = 0; var lineH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            measureChild(c, wSpec, hSpec)
+            val lp = c.layoutParams as? MarginLayoutParams
+            val cw = c.measuredWidth + (lp?.leftMargin ?: 0) +
+                (lp?.rightMargin ?: 0)
+            val ch = c.measuredHeight + (lp?.topMargin ?: 0) +
+                (lp?.bottomMargin ?: 0)
+            if (x > 0 && x + cw > maxW) { x = 0; y += lineH; lineH = 0 }
+            x += cw; lineH = maxOf(lineH, ch)
+        }
+        setMeasuredDimension(
+            MeasureSpec.getSize(wSpec),
+            y + lineH + paddingTop + paddingBottom)
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int,
+                          r: Int, b: Int) {
+        val maxW = r - l - paddingLeft - paddingRight
+        var x = paddingLeft; var y = paddingTop; var lineH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            val lp = c.layoutParams as? MarginLayoutParams
+            val cw = c.measuredWidth + (lp?.leftMargin ?: 0) +
+                (lp?.rightMargin ?: 0)
+            val ch = c.measuredHeight + (lp?.topMargin ?: 0) +
+                (lp?.bottomMargin ?: 0)
+            if (x > paddingLeft && x - paddingLeft + cw > maxW) {
+                x = paddingLeft; y += lineH; lineH = 0
+            }
+            c.layout(x + (lp?.leftMargin ?: 0),
+                y + (lp?.topMargin ?: 0),
+                x + (lp?.leftMargin ?: 0) + c.measuredWidth,
+                y + (lp?.topMargin ?: 0) + c.measuredHeight)
+            x += cw; lineH = maxOf(lineH, ch)
+        }
+    }
+    override fun generateLayoutParams(attrs: android.util.AttributeSet?) =
+        MarginLayoutParams(context, attrs)
+    override fun generateDefaultLayoutParams() = MarginLayoutParams(
+        LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+    override fun checkLayoutParams(p: LayoutParams?) =
+        p is MarginLayoutParams
+}
+
 /** Pure dashboard formatting/state logic (unit-tested). */
 object DashboardLogic {
     /** SYSTEM ONLINE only when every known service answered. */
@@ -52,6 +106,13 @@ object DashboardLogic {
             else -> "● PARTIALLY ONLINE"
         }
     }
+
+    /** Mac camera buttons: always visible (v2.1.1), enabled only
+     *  when Command Center answered. Returns arm/disarm/live. */
+    fun macCamButtons(reachable: Boolean,
+                      armed: Boolean?): Triple<Boolean, Boolean, Boolean> =
+        Triple(reachable && armed != true,
+            reachable && armed == true, reachable)
 
     fun lightsSummary(text: String): String {
         val parsed = ApiRoutes.parseBulbStatus(text)
@@ -148,6 +209,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                     onClick: () -> Unit) = Button(activity).apply {
         text = label
         isAllCaps = false
+        isSingleLine = true
+        maxLines = 1
+        minWidth = dp(72)
         textSize = 14.5f
         if (primary) setTypeface(typeface, Typeface.BOLD)
         setTextColor(if (primary) onAccent else silver)
@@ -157,7 +221,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 999, if (primary) null else cardBorder), null)
         minHeight = dp(46)
         stateListAnimator = null
-        setPadding(dp(14), dp(6), dp(14), dp(6))
+        setPadding(dp(12), dp(6), dp(12), dp(6))
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -168,6 +232,13 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private fun row(vararg views: View) = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        views.forEach { addView(it) }
+    }
+
+    private fun flow(vararg views: View) = FlowLayout(activity).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
         views.forEach { addView(it) }
     }
 
@@ -246,7 +317,10 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private lateinit var serverState: TextView
     private lateinit var cameraState: TextView
     private lateinit var macCamState: TextView
-    private lateinit var macCamBtn: Button
+    private lateinit var macArmBtn: Button
+    private lateinit var macDisarmBtn: Button
+    private lateinit var macLiveBtn: Button
+    private var macCamReachable = false
     private lateinit var textsState: TextView
     private lateinit var clipsState: TextView
     private lateinit var sparkReply: TextView
@@ -435,7 +509,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         macState = text("Checking Mac…", 14.5f, textMuted)
         macServer.addView(halfCard("Mac") {
             addView(macState)
-            addView(row(
+            addView(flow(
                 btn("Screenshot") { macScreenshot() },
                 btn("Lock", primary = true) { macLock() }
             ))
@@ -443,7 +517,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         serverState = text("Checking server…", 14.5f, textMuted)
         macServer.addView(halfCard("Server") {
             addView(serverState)
-            addView(row(
+            addView(flow(
                 btn("Files", primary = true) {
                     openBrowser(CybermanServerClient(
                         prefs.serverHost, prefs.serverPort)
@@ -466,7 +540,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         root.addView(card("Security Cameras", cameraState) {
             addView(text("Phone camera", 15.5f, textMain, bold = true))
             addView(text("Motion alerts to watch", 13.5f, textMuted))
-            addView(row(
+            addView(flow(
                 btn("Arm rear", primary = true) { armPhone(false) },
                 btn("Arm front") { armPhone(true) },
                 btn("Disarm") {
@@ -475,14 +549,19 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                     refreshCamera()
                 }
             ))
-            addView(row(
+            addView(flow(
                 btn("Live rear") { liveView(false) },
                 btn("Live front") { liveView(true) }
             ))
             macCamState = text("Mac camera: checking…", 14.5f, textMuted)
             addView(macCamState)
-            macCamBtn = btn("Arm Mac") { toggleMacCamera() }
-            addView(row(macCamBtn))
+            addView(text("Mac camera", 15.5f, textMain, bold = true))
+            macArmBtn = btn("Arm Mac", primary = true) {
+                setMacCameraArmed(true) }
+            macDisarmBtn = btn("Disarm Mac") { setMacCameraArmed(false) }
+            macLiveBtn = btn("Live view") { macLiveView() }
+            addView(flow(macArmBtn, macDisarmBtn, macLiveBtn))
+            updateMacCamButtons()
         })
 
         // Texts + Clipboard side by side.
@@ -492,12 +571,12 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         textsState = text("Latest messages", 14f, textMuted)
         textsClips.addView(halfCard("Texts") {
             addView(textsState)
-            addView(row(btn("Open", primary = true) { openTexts() }))
+            addView(flow(btn("Open", primary = true) { openTexts() }))
         })
         clipsState = text("Time machine ready", 14f, textMuted)
         textsClips.addView(halfCard("Clipboard") {
             addView(clipsState)
-            addView(row(btn("Browse") { openClips() }))
+            addView(flow(btn("Browse") { openClips() }))
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).rightMargin = 0
             (layoutParams as LinearLayout.LayoutParams).leftMargin = dp(7)
@@ -936,7 +1015,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         if (!prefs.isMacConfigured()) {
             macCamState.text =
                 "Mac camera: set up Mac control in Settings first"
-            macCamBtn.text = "Arm Mac"
+            macCamReachable = false
+            updateMacCamButtons()
             return
         }
         bg("macCamStatus") {
@@ -945,28 +1025,40 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             ui {
                 val status = resp?.get("macCamera").asMap()
                 macCamArmed = status?.get("armed") as? Boolean
+                macCamReachable = resp != null && resp["ok"] != false
                 macCamState.text = when {
                     resp == null ->
                         "Mac camera: Command Center unreachable at " +
                             "${prefs.macHost}:${MacCameraLanClient.PORT} " +
-                            "(update Command Center to v1.8.1+ and keep " +
+                            "(update Command Center to v1.8.2+ and keep " +
                             "it running on your Mac)"
                     resp["ok"] == false ->
                         "Mac camera: ${resp["error"].asStr() ?: "error"}"
                     else -> DashboardLogic.macCameraLabel(status)
                 }
-                macCamBtn.text =
-                    if (macCamArmed == true) "Disarm Mac" else "Arm Mac"
+                updateMacCamButtons()
             }
         }
     }
 
-    private fun toggleMacCamera() {
+    private fun updateMacCamButtons() {
+        if (!::macArmBtn.isInitialized) return
+        fun state(b: Button, enabled: Boolean) {
+            b.isEnabled = enabled
+            b.alpha = if (enabled) 1f else 0.4f
+        }
+        val (arm, disarm, live) = DashboardLogic.macCamButtons(
+            macCamReachable, macCamArmed)
+        state(macArmBtn, arm)
+        state(macDisarmBtn, disarm)
+        state(macLiveBtn, live)
+    }
+
+    private fun setMacCameraArmed(target: Boolean) {
         if (!prefs.isMacConfigured()) {
             toast("Set up Mac control in Settings first.")
             return
         }
-        val target = macCamArmed != true
         macCamState.text = "Mac camera: ${if (target) "arming" else "disarming"}…"
         bg("macCamArm") {
             val resp = MacCameraLanClient.setArmed(
@@ -975,7 +1067,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 when {
                     resp == null -> toast(
                         "Command Center unreachable — update it to " +
-                            "v1.8.1+ and keep it running on your Mac.")
+                            "v1.8.2+ and keep it running on your Mac.")
                     resp["ok"] == false -> toast(
                         resp["error"].asStr() ?: "Mac camera error")
                     else -> toast(
@@ -984,6 +1076,86 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                         else "Mac camera disarmed.")
                 }
                 refreshMacCamera()
+            }
+        }
+    }
+
+    private fun macLiveView() {
+        if (!prefs.isMacConfigured()) {
+            toast("Set up Mac control in Settings first.")
+            return
+        }
+        val image = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            setBackgroundColor(Color.BLACK)
+            minimumHeight = dp(300)
+        }
+        val statusLine = text("Starting Mac camera…", 13.5f, textMuted)
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(image); addView(statusLine)
+        }
+        var open = true
+        var latest: ByteArray? = null
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Mac camera — live")
+            .setView(box)
+            .setPositiveButton("Save .jpg") { _, _ ->
+                latest?.let { saveJpeg(it, "cyberman-mac") }
+                    ?: toast("No frame yet.")
+            }
+            .setNegativeButton("Stop live", null)
+            .create()
+        dialog.setOnDismissListener {
+            open = false
+            thread {
+                MacCameraLanClient.setPreview(
+                    prefs.macHost, prefs.macToken, false)
+            }
+            refreshMacCamera()
+        }
+        dialog.show()
+        thread {
+            val start = MacCameraLanClient.setPreview(
+                prefs.macHost, prefs.macToken, true)
+            if (start == null || start["ok"] == false) {
+                handler.post {
+                    if (open) statusLine.text =
+                        "Command Center unreachable — update it to " +
+                            "v1.8.2+ and keep it running on your Mac."
+                }
+                return@thread
+            }
+            while (open) {
+                val resp = MacCameraLanClient.frame(
+                    prefs.macHost, prefs.macToken)
+                val b64 = resp?.get("frameBase64").asStr()
+                if (b64 != null) {
+                    val jpeg = try {
+                        android.util.Base64.decode(
+                            b64, android.util.Base64.DEFAULT)
+                    } catch (e: Exception) { null }
+                    if (jpeg != null) {
+                        latest = jpeg
+                        val bmp = BitmapFactory.decodeByteArray(
+                            jpeg, 0, jpeg.size)
+                        handler.post {
+                            if (open && bmp != null) {
+                                image.setImageBitmap(bmp)
+                                statusLine.text =
+                                    "Live · green light on while viewing"
+                            }
+                        }
+                    }
+                } else {
+                    val err = resp?.get("error").asStr()
+                    handler.post {
+                        if (open) statusLine.text = err
+                            ?: "Waiting for Mac camera frame…"
+                    }
+                }
+                try { Thread.sleep(500) } catch (e: Exception) { }
             }
         }
     }

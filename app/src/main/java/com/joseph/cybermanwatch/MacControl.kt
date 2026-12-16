@@ -695,7 +695,7 @@ class MacClient(private val host: String,
 }
 
 /**
- * Client for Command Center's LAN Mac-camera endpoint (CC v1.8.1,
+ * Client for Command Center's LAN Mac-camera endpoint (CC v1.8.2,
  * port 8772, camera routes only). Auth is the CybermanMac pairing
  * token the phone already holds; CC compares it in constant time
  * against the Mac token in its own settings.
@@ -710,6 +710,15 @@ object MacCameraLanClient {
                  armed: Boolean): Map<String, Any?>? =
         request(host, token, "POST", "/api/lan/maccamera/arm",
             MiniJson.stringify(linkedMapOf("armed" to armed)))
+
+    /** Live-view session; auto-expires server-side if frames stop. */
+    fun setPreview(host: String, token: String,
+                   on: Boolean): Map<String, Any?>? =
+        request(host, token, "POST", "/api/lan/maccamera/preview",
+            MiniJson.stringify(linkedMapOf("on" to on)))
+
+    fun frame(host: String, token: String): Map<String, Any?>? =
+        request(host, token, "GET", "/api/lan/maccamera/frame", null)
 
     private fun request(host: String, token: String, method: String,
                         path: String, body: String?): Map<String, Any?>? {

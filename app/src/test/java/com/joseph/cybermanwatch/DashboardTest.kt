@@ -1,7 +1,9 @@
 package com.joseph.cybermanwatch
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashboardTest {
@@ -47,5 +49,19 @@ class DashboardTest {
             DashboardLogic.macCameraLabel(linkedMapOf(
                 "armed" to false, "alertCount" to 0,
                 "lastError" to "ffmpeg missing")))
+    }
+
+    @Test fun macCamButtonsAlwaysVisibleHonestStates() {
+        // Unreachable: all disabled.
+        assertEquals(Triple(false, false, false),
+            DashboardLogic.macCamButtons(false, null))
+        assertEquals(Triple(false, false, false),
+            DashboardLogic.macCamButtons(false, true))
+        // Reachable + off: Arm + Live, no Disarm.
+        assertEquals(Triple(true, false, true),
+            DashboardLogic.macCamButtons(true, false))
+        // Reachable + armed: Disarm + Live, no Arm.
+        assertEquals(Triple(false, true, true),
+            DashboardLogic.macCamButtons(true, true))
     }
 }
