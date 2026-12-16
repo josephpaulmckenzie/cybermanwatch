@@ -310,6 +310,20 @@ data class SecurityCameraStatus(
         LiveFacingPolicy.motionPaused(armed, armedFront, live, liveFront)
     fun facingLabel(f: Boolean) = if (f) "front" else "rear"
 
+    /** Concise one-liner for the dashboard card; [format] is the
+     *  full detail behind the Details toggle. */
+    fun shortLabel(): String = when {
+        armed && sessionRunning && motionPaused ->
+            "Phone: ARMED ${facingLabel(armedFront)} · motion paused"
+        armed && sessionRunning ->
+            "Phone: ARMED ${facingLabel(armedFront)}" +
+                if (live) " + live ${facingLabel(liveFront)}" else ""
+        armed -> "Phone: arming…"
+        live && sessionRunning -> "Phone: live ${facingLabel(liveFront)}"
+        live -> "Phone: live starting…"
+        else -> "Phone: off"
+    }
+
     fun format(nowMs: Long = System.currentTimeMillis()): String = buildString {
         append("📹 Security camera: ")
         append(

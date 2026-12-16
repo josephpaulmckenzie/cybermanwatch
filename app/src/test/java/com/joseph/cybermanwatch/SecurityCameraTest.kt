@@ -245,6 +245,30 @@ class SecurityCameraTest {
         assertTrue(text, text.contains("5m ago"))
     }
 
+    @Test fun statusShortLabelOneLine() {
+        val off = SecurityCameraStatus(
+            armed = false, live = false, front = false,
+            sensitivity = Sensitivity.MEDIUM, sessionRunning = false,
+            lastMotionAtMs = 0, alertCount = 0,
+            lastError = null, lastAlertNote = null)
+        assertEquals("Phone: off", off.shortLabel())
+        assertEquals("Phone: ARMED rear", off.copy(
+            armed = true, sessionRunning = true).shortLabel())
+        assertEquals("Phone: arming…", off.copy(
+            armed = true).shortLabel())
+        assertEquals("Phone: live front", off.copy(
+            live = true, front = true, liveFront = true,
+            sessionRunning = true).shortLabel())
+        assertEquals("Phone: ARMED rear + live rear", off.copy(
+            armed = true, live = true,
+            sessionRunning = true).shortLabel())
+        // One line, always; detail stays in format().
+        assertFalse(off.copy(armed = true, sessionRunning = true,
+            alertCount = 5).shortLabel().contains("\n"))
+        assertTrue(off.copy(armed = true, sessionRunning = true,
+            alertCount = 5).format().contains("5"))
+    }
+
     // ------------------------------------------------ server upload
 
     // ------------------------------------------------ now playing / replay

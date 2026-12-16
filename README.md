@@ -54,6 +54,18 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 2.1.4:** just install it over 2.1.3 — same signing
+> key, no uninstall, settings/pairing carry over. New: **Recent
+> alerts** at the bottom of the dashboard **Security Cameras**
+> card (no separate card) — Mac motion snapshots from Command
+> Center (LAN :8772, same Mac token), newest 6 as a thumbnail
+> strip, **View all** for the full history, tap any photo to
+> enlarge + Save .jpg to Downloads; phone snapshots on
+> CybermanServer merge in when it answers and are silently absent
+> when it doesn't. The phone API status now
+> reports the real installed version (it was stuck at 2.0.0), so
+> Command Center labels the build correctly.
+>
 > **Upgrading to 2.0.0:** just install it over 1.9.0 — same signing
 > key, no uninstall, settings/pairing carry over. New: **security
 > camera**. `camera arm` (rear) / `camera arm front` turns the phone

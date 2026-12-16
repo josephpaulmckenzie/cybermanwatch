@@ -156,6 +156,48 @@ class CybermanServerClient(
                 "Update it with server-v3.py, then try 'server status' again."
     }
 
+    /** Raw /api/files JSON, or null when unreachable (v2.1.4
+     *  camera alerts merge phone snapshots in silently). */
+    fun filesJson(): String? = fetch("/api/files")
+
+    /**
+     * Downloads one hosted file's bytes (v2.1.4 alert thumbnails /
+     * enlarge), capped so a huge file can't exhaust memory.
+     * Null when unreachable, missing, or over the cap.
+     */
+    fun fetchFileBytes(name: String,
+                       maxBytes: Int = 15_000_000): ByteArray? {
+        val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+            .replace("+", "%20")
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("http://$hostPort/files/$encoded")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3_000
+                readTimeout = 10_000
+                useCaches = false
+            }
+            if (conn.responseCode !in 200..299) return null
+            if (conn.contentLength > maxBytes) return null
+            val out = java.io.ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buf = ByteArray(16_384)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) return null
+                }
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun filesText(): String {
         val body = fetch("/api/files")
             ?: return unreachable()

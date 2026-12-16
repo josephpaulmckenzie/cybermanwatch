@@ -291,7 +291,9 @@ data class ApiResponse(
 
 /** Endpoint handlers; every one reuses existing watch-command logic. */
 object PhoneApiDispatch {
-    const val VERSION = "2.0.0"
+    // No hardcoded version: status reports the real installed
+    // package version (AppVersion) so Command Center's label
+    // can't go stale (it sat at 2.0.0 through v2.1.3).
 
     private val notifyLimiter = NotifyLimiter()
 
@@ -352,7 +354,7 @@ object PhoneApiDispatch {
         val batt = PhoneBattery.read(context)
         return ApiResponse.json(200, linkedMapOf<String, Any?>(
             "ok" to true,
-            "version" to VERSION,
+            "version" to AppVersion.versionName(context),
             "battery" to linkedMapOf<String, Any?>(
                 "percent" to batt.levelPct,
                 "charging" to batt.charging

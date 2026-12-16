@@ -737,14 +737,29 @@ object MacCameraLanClient {
         request(host, token, "POST", "/api/lan/maccamera/arm",
             MiniJson.stringify(linkedMapOf("armed" to armed)))
 
-    /** Live-view session; auto-expires server-side if frames stop. */
-    fun setPreview(host: String, token: String,
+    /** Live-view session; auto-expires server-side if frames stop.
+     *  (Wire path keeps Command Center's /preview name.) */
+    fun setLiveView(host: String, token: String,
                    on: Boolean): Map<String, Any?> =
         request(host, token, "POST", "/api/lan/maccamera/preview",
             MiniJson.stringify(linkedMapOf("on" to on)))
 
     fun frame(host: String, token: String): Map<String, Any?> =
         request(host, token, "GET", "/api/lan/maccamera/frame", null)
+
+    /** Camera alert list (v2.1.4): {ok,alerts:[{name,timeUnixMs,
+     *  size,source}]}. Same host normalization + token auth. */
+    fun alerts(host: String, token: String,
+               limit: Int = CameraAlertsLogic.MAX_ALERTS):
+            Map<String, Any?> =
+        request(host, token, "GET",
+            CameraAlertsLogic.alertsPath(limit), null)
+
+    /** One alert image (v2.1.4): {ok,name,imageBase64}. */
+    fun alertImage(host: String, token: String,
+                   name: String): Map<String, Any?> =
+        request(host, token, "GET",
+            CameraAlertsLogic.alertPath(name), null)
 
     /** Normalized request URL; embedded agent port never overrides 8772. */
     internal fun requestUrl(host: String, path: String): String {

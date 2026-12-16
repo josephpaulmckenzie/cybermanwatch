@@ -24,6 +24,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -104,12 +105,23 @@ object AppVersion {
             else "v$name"
     }
 
-    fun current(activity: Activity): String = try {
-        val info = activity.packageManager
-            .getPackageInfo(activity.packageName, 0)
+    fun current(context: android.content.Context): String = try {
+        val info = context.packageManager
+            .getPackageInfo(context.packageName, 0)
         format(info.versionName, info.longVersionCode)
     } catch (e: Exception) {
         format(null, 0)
+    }
+
+    /** Bare versionName (e.g. "2.1.4") for the phone API status,
+     *  so Command Center labels the real installed build. */
+    fun versionName(context: android.content.Context): String = try {
+        context.packageManager
+            .getPackageInfo(context.packageName, 0)
+            .versionName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "unknown"
+    } catch (e: Exception) {
+        "unknown"
     }
 }
 
@@ -150,6 +162,15 @@ object DashboardLogic {
         text.lineSequence().firstOrNull { it.trimStart().startsWith("•") }
             ?.trim()?.removePrefix("•")?.substringBefore(":")?.trim()
             ?.takeIf { it.isNotEmpty() }
+
+    /** Concise one-liner for the card; [macCameraLabel] is the
+     *  full detail behind the Details toggle. */
+    fun macCameraShortLabel(status: Map<String, Any?>?): String =
+        when {
+            status == null -> "Mac: unreachable"
+            status["armed"] == true -> "Mac: ARMED"
+            else -> "Mac: off"
+        }
 
     fun macCameraLabel(status: Map<String, Any?>?): String {
         if (status == null) return "Mac camera: Command Center unreachable"
@@ -278,6 +299,39 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         views.forEach { addView(it) }
     }
 
+    /** Force a status TextView onto one ellipsized line. */
+    private fun oneLine(v: TextView): TextView = v.apply {
+        isSingleLine = true
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+
+    /** Hidden-by-default detail text behind a Details button. */
+    private fun detailsText(): TextView =
+        text("", 13.5f, textMuted).apply {
+            visibility = View.GONE
+            background = rounded(insetBg, 12, cardBorder)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6); bottomMargin = dp(6) }
+        }
+
+    /** Status one-liner + real Details/Hide toggle button. */
+    private fun statusRow(state: TextView,
+                          details: TextView): LinearLayout {
+        lateinit var toggle: Button
+        toggle = btn("Details") {
+            val show = details.visibility != View.VISIBLE
+            details.visibility = if (show) View.VISIBLE else View.GONE
+            toggle.text = if (show) "Hide" else "Details"
+        }
+        return row(state.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }, toggle)
+    }
+
     private fun card(title: String, right: TextView? = null,
                      content: LinearLayout.() -> Unit): LinearLayout {
         val card = LinearLayout(activity).apply {
@@ -351,12 +405,36 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private var volumeFromUser = false
     private lateinit var macState: TextView
     private lateinit var serverState: TextView
-    private lateinit var cameraState: TextView
+    private lateinit var phoneCamState: TextView
+    private lateinit var phoneCamDetails: TextView
     private lateinit var macCamState: TextView
+    private lateinit var macCamDetails: TextView
+    private var phoneShort = "Phone: checking…"
+    private var macShort = "Mac: checking…"
     private lateinit var macArmBtn: Button
     private lateinit var macDisarmBtn: Button
     private lateinit var macLiveBtn: Button
     private var macCamReachable = false
+    private lateinit var alertsState: TextView
+    private lateinit var alertsStrip: LinearLayout
+    private lateinit var alertsViewAllBtn: Button
+    /** Content box of the open View all dialog, if any. */
+    private var allAlertsBox: LinearLayout? = null
+    /** Thumb ImageViews waiting on an in-flight fetch, by cache key. */
+    private val pendingThumbs =
+        mutableMapOf<String, MutableList<ImageView>>()
+    private var macAlerts: List<CameraAlert> = emptyList()
+    private var serverAlerts: List<CameraAlert> = emptyList()
+    private var macAlertsError: String? = null
+    private var macAlertsLoaded = false
+    private var alertsRenderedKey: String? = null
+    private var alertsLastFetchMs = 0L
+    private val alertCache = AlertImageCache()
+    /** Thumbnail fetches: at most 3 at a time, daemon threads. */
+    private val thumbPool = java.util.concurrent.Executors
+        .newFixedThreadPool(3) { r ->
+            Thread(r, "alert-thumb").apply { isDaemon = true }
+        }
     private lateinit var textsState: TextView
     private lateinit var clipsState: TextView
     private lateinit var sparkReply: TextView
@@ -567,11 +645,15 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         })
         root.addView(macServer)
 
-        // Security cameras.
-        cameraState = text("Checking…", 14f, errColor)
-        root.addView(card("Security Cameras", cameraState) {
+        // Security cameras. Concise one-line status per camera;
+        // full detail only behind a real Details button. No
+        // explanatory paragraphs, no overlay labels.
+        root.addView(card("Security Cameras") {
             addView(text("Phone camera", 15.5f, textMain, bold = true))
-            addView(text("Motion alerts to watch", 13.5f, textMuted))
+            phoneCamState = oneLine(text(phoneShort, 14.5f, textMuted))
+            phoneCamDetails = detailsText()
+            addView(statusRow(phoneCamState, phoneCamDetails))
+            addView(phoneCamDetails)
             addView(flow(
                 btn("Arm rear", primary = true) { armPhone(false) },
                 btn("Arm front") { armPhone(true) },
@@ -585,15 +667,51 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 btn("Live rear") { liveView(false) },
                 btn("Live front") { liveView(true) }
             ))
-            macCamState = text("Mac camera: checking…", 14.5f, textMuted)
-            addView(macCamState)
             addView(text("Mac camera", 15.5f, textMain, bold = true))
+            macCamState = oneLine(text(macShort, 14.5f, textMuted))
+            macCamDetails = detailsText()
+            addView(statusRow(macCamState, macCamDetails))
+            addView(macCamDetails)
             macArmBtn = btn("Arm Mac", primary = true) {
                 setMacCameraArmed(true) }
             macDisarmBtn = btn("Disarm Mac") { setMacCameraArmed(false) }
             macLiveBtn = btn("Live view") { macLiveView() }
             addView(flow(macArmBtn, macDisarmBtn, macLiveBtn))
             updateMacCamButtons()
+            // Recent alerts (v2.1.4), integrated at the bottom of
+            // this card — no separate Camera Alerts card. Mac
+            // snapshots from Command Center, phone snapshots from
+            // CybermanServer when it answers (silently absent when
+            // it doesn't). View all opens the full history.
+            addView(View(activity).apply {
+                setBackgroundColor(cardBorder)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                ).apply { topMargin = dp(14); bottomMargin = dp(12) }
+            })
+            addView(text("Recent alerts", 15.5f, textMain, bold = true))
+            alertsState = oneLine(text("Loading Mac camera alerts…",
+                14f, textMuted))
+            addView(alertsState)
+            alertsStrip = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            addView(HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+                addView(alertsStrip)
+            })
+            alertsViewAllBtn = btn("View all", primary = true) {
+                showAllAlerts()
+            }
+            addView(flow(alertsViewAllBtn, btn("Refresh alerts") {
+                refreshAlerts(force = true)
+            }))
         })
 
         // Texts + Clipboard side by side.
@@ -696,6 +814,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         refreshMac()
         refreshServer()
         refreshMacCamera()
+        refreshAlerts()
     }
 
     private fun updatePills() {
@@ -912,13 +1031,19 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private fun saveJpeg(jpeg: ByteArray, prefix: String) {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
             .format(Date())
-        val name = "$prefix-$stamp.jpg"
+        saveJpegNamed(jpeg, "$prefix-$stamp.jpg")
+    }
+
+    private fun saveJpegNamed(jpeg: ByteArray, name: String) {
         bg("saveJpeg") {
             val where = try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, name)
-                        put(MediaStore.Downloads.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Downloads.MIME_TYPE,
+                            if (name.lowercase(Locale.US)
+                                    .endsWith(".png")) "image/png"
+                            else "image/jpeg")
                         put(MediaStore.Downloads.RELATIVE_PATH,
                             Environment.DIRECTORY_DOWNLOADS)
                     }
@@ -977,10 +1102,16 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     // ---- Cameras ---------------------------------------------------------
     private fun refreshCamera() {
         val status = SecurityCamera.status()
-        cameraState.text = status.format()
-        cameraState.setTextColor(
-            if (status.armed && status.sessionRunning) okColor
-            else if (status.armed) warnColor else errColor)
+        phoneShort = status.shortLabel()
+        if (::phoneCamState.isInitialized) {
+            phoneCamState.text = phoneShort
+            phoneCamState.setTextColor(
+                if (status.armed && status.sessionRunning) okColor
+                else if (status.armed || status.live) warnColor
+                else textMuted)
+        }
+        if (::phoneCamDetails.isInitialized)
+            phoneCamDetails.text = status.format()
     }
 
     private fun armPhone(front: Boolean) {
@@ -1046,9 +1177,11 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
 
     private fun refreshMacCamera() {
         if (!prefs.isMacConfigured()) {
-            macCamState.text =
-                "Mac camera: set up Mac control in Settings first"
-            macCamReachable = false
+            macShort = "Mac: not set up"
+            macCamState.text = macShort
+            macCamDetails.text =
+                "Set up Mac control in Settings first."
+                macCamReachable = false
             updateMacCamButtons()
             return
         }
@@ -1059,10 +1192,21 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 val status = resp["macCamera"].asMap()
                 macCamArmed = status?.get("armed") as? Boolean
                 macCamReachable = resp["ok"] != false
-                macCamState.text = if (resp["ok"] == false)
-                    "Mac camera: ${resp["error"].asStr() ?: "error"}"
-                else DashboardLogic.macCameraLabel(status)
-                updateMacCamButtons()
+                if (resp["ok"] == false) {
+                    macShort = "Mac: unreachable"
+                    macCamDetails.text =
+                        resp["error"].asStr() ?: "Mac camera error"
+                } else {
+                    macShort = DashboardLogic
+                        .macCameraShortLabel(status)
+                    macCamDetails.text =
+                        DashboardLogic.macCameraLabel(status)
+                }
+                macCamState.text = macShort
+                macCamState.setTextColor(
+                    if (macCamArmed == true && macCamReachable) okColor
+                    else textMuted)
+                        updateMacCamButtons()
             }
         }
     }
@@ -1085,7 +1229,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             toast("Set up Mac control in Settings first.")
             return
         }
-        macCamState.text = "Mac camera: ${if (target) "arming" else "disarming"}…"
+        macShort = "Mac: ${if (target) "arming" else "disarming"}…"
+        macCamState.text = macShort
         bg("macCamArm") {
             val resp = MacCameraLanClient.setArmed(
                 prefs.macHost, prefs.macToken, target)
@@ -1133,14 +1278,14 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         dialog.setOnDismissListener {
             open = false
             thread {
-                MacCameraLanClient.setPreview(
+                MacCameraLanClient.setLiveView(
                     prefs.macHost, prefs.macToken, false)
             }
             refreshMacCamera()
         }
         dialog.show()
         thread {
-            val start = MacCameraLanClient.setPreview(
+            val start = MacCameraLanClient.setLiveView(
                 prefs.macHost, prefs.macToken, true)
             if (start["ok"] == false) {
                 handler.post {
@@ -1181,6 +1326,333 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 try { Thread.sleep(500) } catch (e: Exception) { }
             }
         }
+    }
+
+    // ---- Camera alerts (v2.1.4) ------------------------------------------
+    /**
+     * Mac alerts are primary; phone snapshots from CybermanServer
+     * merge in only when the server answers — offline is silent.
+     * Auto-refresh at most once a minute while visible; the Refresh
+     * button forces it. Recent alerts strip at the bottom of the
+     * Security Cameras card shows the newest few thumbnails (3
+     * fetches at a time, cached); View all opens the full history
+     * dialog. Tap any photo to enlarge + Save .jpg.
+     */
+    private fun refreshAlerts(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && macAlertsLoaded &&
+            now - alertsLastFetchMs < 60_000) return
+        alertsLastFetchMs = now
+        if (!prefs.isMacConfigured()) {
+            macAlertsLoaded = true
+            macAlerts = emptyList()
+            macAlertsError = "Set up Mac control in Settings."
+            renderAlerts()
+        } else {
+            bg("alertsMac") {
+                val resp = MacCameraLanClient.alerts(
+                    prefs.macHost, prefs.macToken)
+                ui {
+                    macAlertsLoaded = true
+                    if (resp["ok"] == false) {
+                        macAlertsError = resp["error"].asStr()
+                            ?: "Couldn't load Mac camera alerts."
+                    } else {
+                        macAlertsError = null
+                        macAlerts = CameraAlertsLogic
+                            .parseMacAlerts(resp)
+                    }
+                    renderAlerts()
+                }
+            }
+        }
+        // Server is optional: separate fetch so a sleeping iPhone
+        // never delays Mac alerts, and failure changes nothing.
+        bg("alertsServer") {
+            val json = CybermanServerClient(
+                prefs.serverHost, prefs.serverPort).filesJson()
+            val parsed = json?.let {
+                CameraAlertsLogic.parseServerAlerts(it)
+            }
+            if (parsed != null) {
+                ui {
+                    if (CameraAlertsLogic.listKey(parsed) !=
+                        CameraAlertsLogic.listKey(serverAlerts)) {
+                        serverAlerts = parsed
+                        renderAlerts()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderAlerts() {
+        if (!::alertsState.isInitialized) return
+        val merged = CameraAlertsLogic.merge(macAlerts, serverAlerts)
+        val now = System.currentTimeMillis()
+        alertsState.text = when {
+            !macAlertsLoaded && merged.isEmpty() ->
+                "Loading Mac camera alerts…"
+            macAlertsError != null && merged.isEmpty() -> macAlertsError!!
+            merged.isEmpty() -> "No alerts yet."
+            else -> buildString {
+                append(merged.size)
+                    .append(if (merged.size == 1) " alert" else " alerts")
+                if (macAlertsError != null)
+                    append(" · ⚠ ").append(macAlertsError)
+            }
+        }
+        alertsState.setTextColor(
+            if (macAlertsError != null && merged.isEmpty()) errColor
+            else textMuted)
+        if (::alertsViewAllBtn.isInitialized) {
+            alertsViewAllBtn.text =
+                if (merged.isEmpty()) "View all"
+                else "View all (${merged.size})"
+        }
+        val key = CameraAlertsLogic.listKey(merged)
+        if (key == alertsRenderedKey) return
+        alertsRenderedKey = key
+        // Strip: newest few, fixed-width cells, sideways scroll.
+        alertsStrip.removeAllViews()
+        for (alert in CameraAlertsLogic.recentAlerts(merged)) {
+            alertsStrip.addView(alertThumbCell(alert, now, dp(104)))
+        }
+        // Keep an open View all dialog in sync with fresh data.
+        allAlertsBox?.let { fillAllAlerts(it, merged, now) }
+    }
+
+    /** View all: full alert history dialog, tap to enlarge/save. */
+    private fun showAllAlerts() {
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val merged = CameraAlertsLogic.merge(macAlerts, serverAlerts)
+        fillAllAlerts(box, merged, System.currentTimeMillis())
+        allAlertsBox = box
+        AlertDialog.Builder(activity)
+            .setTitle("All camera alerts")
+            .setView(ScrollView(activity).apply { addView(box) })
+            .setPositiveButton("Refresh") { _, _ ->
+                // Dialog stays open; renderAlerts refills it when
+                // the fresh list lands. Reopen if it was dismissed
+                // by the button — so keep a handle and reshow.
+                refreshAlerts(force = true)
+                showAllAlerts()
+            }
+            .setNegativeButton("Close", null)
+            .setOnDismissListener {
+                if (allAlertsBox === box) allAlertsBox = null
+            }
+            .show()
+        // Fetch fresh in the background too (throttled to 1/min).
+        refreshAlerts()
+    }
+
+    private fun fillAllAlerts(box: LinearLayout,
+                              merged: List<CameraAlert>, now: Long) {
+        box.removeAllViews()
+        val history = CameraAlertsLogic.historyAlerts(merged)
+        box.addView(text(when {
+            !macAlertsLoaded && history.isEmpty() ->
+                "Loading Mac camera alerts…"
+            macAlertsError != null && history.isEmpty() ->
+                macAlertsError!!
+            history.isEmpty() ->
+                "No camera alerts yet. Arm the Mac camera and " +
+                    "motion snapshots will show here."
+            else -> buildString {
+                append(history.size)
+                    .append(if (history.size == 1) " alert" else " alerts")
+                append(" · tap a photo to enlarge + save")
+                if (serverAlerts.isNotEmpty())
+                    append("\nIncludes phone snapshots from CybermanServer")
+                if (macAlertsError != null)
+                    append("\n⚠ ").append(macAlertsError)
+            }
+        }, 14f,
+            if (macAlertsError != null && history.isEmpty()) errColor
+            else textMuted))
+        var row: LinearLayout? = null
+        history.forEachIndexed { index, alert ->
+            if (index % 3 == 0) {
+                row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                box.addView(row)
+            }
+            row?.addView(alertThumbCell(alert, now, null))
+        }
+        // Pad a short last row so cells keep equal width.
+        val remainder = history.size % 3
+        if (remainder != 0) {
+            repeat(3 - remainder) {
+                row?.addView(View(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, dp(1), 1f)
+                })
+            }
+        }
+    }
+
+    /**
+     * One thumbnail cell. [fixedWidthPx] set for the card strip;
+     * null = equal-weight cell in the View all grid.
+     */
+    private fun alertThumbCell(alert: CameraAlert, now: Long,
+                               fixedWidthPx: Int?): LinearLayout {
+        val image = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(insetBg, 12, cardBorder)
+            contentDescription = "Camera alert ${alert.name}"
+            tag = alert.cacheKey
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(84))
+        }
+        val cell = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = if (fixedWidthPx != null) {
+                LinearLayout.LayoutParams(
+                    fixedWidthPx,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(8); topMargin = dp(8) }
+            } else {
+                LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { rightMargin = dp(6) }
+            }
+            addView(image)
+            addView(text(
+                "${alert.sourceLabel} · " +
+                    CameraAlertsLogic.timeLabel(alert.timeUnixMs, now),
+                11f, textHint).apply {
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            setOnClickListener { openAlert(alert) }
+        }
+        val cached = alertCache.get(alert.cacheKey)
+        if (cached != null) {
+            decodeThumb(cached)?.let { image.setImageBitmap(it) }
+        } else {
+            // One fetch per alert even when strip + dialog both
+            // show it; every waiting cell gets the bitmap.
+            val first = synchronized(pendingThumbs) {
+                val waiting = pendingThumbs.getOrPut(alert.cacheKey) {
+                    mutableListOf()
+                }
+                waiting.add(image)
+                waiting.size == 1
+            }
+            if (first) thumbPool.execute {
+                val bytes = fetchAlertImage(alert)
+                if (bytes != null) alertCache.put(alert.cacheKey, bytes)
+                val bmp = bytes?.let { decodeThumb(it) }
+                ui {
+                    val waiting = synchronized(pendingThumbs) {
+                        pendingThumbs.remove(alert.cacheKey)
+                    }.orEmpty()
+                    if (bmp != null) for (view in waiting) {
+                        if (view.tag == alert.cacheKey)
+                            view.setImageBitmap(bmp)
+                    }
+                }
+            }
+        }
+        return cell
+    }
+
+    /** Downsampled decode for grid thumbnails (~256px). */
+    private fun decodeThumb(bytes: ByteArray):
+            android.graphics.Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 256 &&
+            bounds.outHeight / (sample * 2) >= 192) sample *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample })
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Blocking image fetch for one alert; null on any failure. */
+    private fun fetchAlertImage(alert: CameraAlert): ByteArray? {
+        if (alert.fromServer) {
+            return CybermanServerClient(
+                prefs.serverHost, prefs.serverPort)
+                .fetchFileBytes(alert.name)
+        }
+        if (!prefs.isMacConfigured()) return null
+        val resp = MacCameraLanClient.alertImage(
+            prefs.macHost, prefs.macToken, alert.name)
+        val b64 = CameraAlertsLogic.parseAlertImage(resp)
+            ?: return null
+        return try {
+            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                .takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun openAlert(alert: CameraAlert) {
+        val cached = alertCache.get(alert.cacheKey)
+        if (cached != null) {
+            showAlertImage(alert, cached)
+            return
+        }
+        toast("Loading alert photo…")
+        bg("alertOpen") {
+            val bytes = fetchAlertImage(alert)
+            if (bytes != null) alertCache.put(alert.cacheKey, bytes)
+            ui {
+                if (bytes != null) showAlertImage(alert, bytes)
+                else toast("Couldn't load that alert photo — " +
+                    "is ${if (alert.fromServer) "CybermanServer"
+                        else "Command Center"} reachable?")
+            }
+        }
+    }
+
+    private fun showAlertImage(alert: CameraAlert, jpeg: ByteArray) {
+        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        if (bmp == null) {
+            toast("That alert photo couldn't be read.")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val image = ImageView(activity).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            minimumHeight = dp(260)
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(image)
+            addView(text(
+                "${CameraAlertsLogic.subtitle(alert, now)}\n${alert.name}",
+                13f, textMuted).apply {
+                setPadding(dp(16), dp(10), dp(16), dp(4))
+            })
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("${alert.sourceLabel} camera alert")
+            .setView(box)
+            .setPositiveButton("Save .jpg") { _, _ ->
+                saveJpegNamed(jpeg, CameraAlertsLogic.saveName(alert))
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     // ---- Texts -----------------------------------------------------------

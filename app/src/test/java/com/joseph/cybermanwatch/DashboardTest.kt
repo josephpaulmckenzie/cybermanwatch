@@ -51,6 +51,22 @@ class DashboardTest {
                 "lastError" to "ffmpeg missing")))
     }
 
+    @Test fun macCameraShortLabelOneLine() {
+        assertEquals("Mac: unreachable",
+            DashboardLogic.macCameraShortLabel(null))
+        assertEquals("Mac: ARMED",
+            DashboardLogic.macCameraShortLabel(
+                linkedMapOf("armed" to true, "alertCount" to 9,
+                    "awakeHeld" to true, "lastError" to "boom")))
+        assertEquals("Mac: off",
+            DashboardLogic.macCameraShortLabel(
+                linkedMapOf("armed" to false)))
+        // Detail label keeps what the one-liner leaves out.
+        assertTrue(DashboardLogic.macCameraLabel(
+            linkedMapOf("armed" to true, "alertCount" to 9))
+            .contains("alerts 9"))
+    }
+
     @Test fun macCamButtonsAlwaysVisibleHonestStates() {
         // Unreachable: all disabled.
         assertEquals(Triple(false, false, false),
@@ -65,8 +81,8 @@ class DashboardTest {
             DashboardLogic.macCamButtons(true, true))
     }
     @Test fun appVersionFormatShowsNameAndCode() {
-        assertEquals("v2.1.3 (28)", AppVersion.format("2.1.3", 28))
-        assertEquals("v2.1.3", AppVersion.format(" 2.1.3 ", 0))
+        assertEquals("v2.1.4 (29)", AppVersion.format("2.1.4", 29))
+        assertEquals("v2.1.4", AppVersion.format(" 2.1.4 ", 0))
         assertEquals("vunknown", AppVersion.format(null, 0))
         assertEquals("vunknown (27)", AppVersion.format("", 27))
     }

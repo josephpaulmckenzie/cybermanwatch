@@ -25,7 +25,11 @@ class PhoneApiTest {
         val hash = ApiAuth.hashToken(token)
         assertTrue(ApiAuth.matches(token, hash))
         assertFalse(ApiAuth.matches(ApiAuth.generateToken(), hash))
-        assertFalse(ApiAuth.matches(token.dropLast(1) + "0", hash))
+        // Flip the last hex digit to a definitely different one
+        // (appending "0" flaked whenever the token already ended 0).
+        val flipped = token.dropLast(1) +
+            if (token.last() == '0') "1" else "0"
+        assertFalse(ApiAuth.matches(flipped, hash))
         assertFalse(ApiAuth.matches(null, hash))
         assertFalse(ApiAuth.matches("", hash))
         assertFalse(ApiAuth.matches(token, ""))
