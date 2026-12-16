@@ -573,6 +573,8 @@ class MainActivity : Activity() {
                     "mac say <text> · mac open <app>\n" +
                     "mac clipboard · mac clip <text>\n" +
                     "clip <text> — phone clipboard\n" +
+                    "clips — clipboard history (number restores)\n" +
+                    "clips <word> · clip restore <n> · clips clear\n" +
                     "photo / photo front — phone camera\n" +
                     "texts · texts <name> — read texts\n" +
                     "text <name> <message> — send text (yes/no first)\n" +

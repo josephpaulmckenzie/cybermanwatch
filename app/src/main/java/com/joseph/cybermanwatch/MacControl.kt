@@ -60,6 +60,9 @@ object MacCommandParser {
         object Help : MacAction()
         object ClipboardGet : MacAction()
         data class ClipboardSet(val text: String) : MacAction()
+        /** `mac clip restore <n>`: resolved to a history entry by
+         *  CommandHandler (history lives on the phone), then set. */
+        data class ClipboardRestore(val number: Int) : MacAction()
         data class Say(val text: String) : MacAction()
         data class Open(val target: String) : MacAction()
         data class Invalid(val message: String) : MacAction()
@@ -73,6 +76,7 @@ object MacCommandParser {
         "mac open <app or URL>  (e.g. mac open Safari)\n" +
         "mac clipboard  (read Mac clipboard)\n" +
         "mac clip <text>  (set Mac clipboard)\n" +
+        "mac clip restore <n>  (saved clip n -> Mac clipboard)\n" +
         "mac help"
 
     /**
@@ -110,9 +114,16 @@ object MacCommandParser {
             "help" ->
                 if (structuredRest.isEmpty()) MacAction.Help
                 else MacAction.Invalid(USAGE)
-            "clipboard", "clip" ->
-                if (rest.isEmpty()) MacAction.ClipboardGet
-                else MacAction.ClipboardSet(rest)
+            "clipboard", "clip" -> when {
+                rest.isEmpty() -> MacAction.ClipboardGet
+                else -> when (val n = ClipCommandParse.parseRestore(rest)) {
+                    null -> MacAction.ClipboardSet(rest)
+                    -1 -> MacAction.Invalid(
+                        "🖥️ Usage: mac clip restore <n> puts saved clip " +
+                            "n on your Mac clipboard. Send 'clips' to see them.")
+                    else -> MacAction.ClipboardRestore(n)
+                }
+            }
             "say" ->
                 if (rest.isEmpty())
                     MacAction.Invalid("🖥️ Usage: mac say <text>\n$USAGE")
@@ -376,7 +387,11 @@ object MacHttp {
  */
 class MacClient(private val host: String,
                 private val port: Int,
-                private val token: String) {
+                private val token: String,
+                /** Clipboard Time Machine hook (v1.8): called with the
+                 *  clip text after a successful Mac clipboard get/set
+                 *  so CommandHandler can record it in phone history. */
+                private val onClipboard: ((String) -> Unit)? = null) {
 
     fun execute(action: MacCommandParser.MacAction): MacResult {
         // Help/invalid never touch the network or need setup.
@@ -414,6 +429,8 @@ class MacClient(private val host: String,
                 is MacCommandParser.MacAction.ClipboardGet -> doClipboardGet()
                 is MacCommandParser.MacAction.ClipboardSet ->
                     doClipboardSet(action.text)
+                is MacCommandParser.MacAction.ClipboardRestore ->
+                    MacResult.Text(MacCommandParser.USAGE) // resolved upstream
                 else -> MacResult.Text(MacCommandParser.USAGE) // unreachable
             }
         } catch (e: UnknownHostException) {
@@ -525,12 +542,14 @@ class MacClient(private val host: String,
                 "📋 Mac agent answered but sent no clipboard text — " +
                     "its version may differ from what CybermanWatch expects.")
         if (text.isEmpty()) return MacResult.Text("📋 Mac clipboard is empty.")
+        onClipboard?.invoke(text)
         return MacResult.Text("📋 Mac clipboard:\n" + ClipText.truncate(text))
     }
 
     private fun doClipboardSet(text: String): MacResult {
         val resp = postJson("/api/clipboard", linkedMapOf("text" to text))
         resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        onClipboard?.invoke(text)
         return MacResult.Text(
             "📋 On your Mac clipboard (${text.length} chars). Paste away.")
     }

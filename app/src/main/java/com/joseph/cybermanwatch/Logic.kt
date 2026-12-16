@@ -6,7 +6,7 @@ enum class Command {
     PAUSE, PLAY, PLAY_SEARCH, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
-    CLIP, PHOTO, BATTERY, TEXT, TEXTS, UNKNOWN
+    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -139,6 +139,9 @@ object CommandParser {
             // Clipboard: payload is free text, punctuation/case preserved.
             "clip", "clipboard" ->
                 ParsedCommand(Command.CLIP, DictationText.freeText(rest))
+            // Clipboard Time Machine (v1.8): list/search/clear history.
+            "clips" ->
+                ParsedCommand(Command.CLIPS, DictationText.freeText(rest))
             // Camera: structured arg ("front." -> "front").
             "photo", "camera", "snap", "picture" ->
                 ParsedCommand(Command.PHOTO, DictationText.structuredArg(rest))
@@ -362,6 +365,7 @@ object Menu {
             act("📸 Screenshot", screen, "mac screenshot"),
             act("🗣 Say hi", screen, "mac say Hello from the watch"),
             act("📋 Clipboard", screen, "mac clipboard"),
+            act("🕰 Clips", screen, "clips"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
     }
@@ -445,6 +449,7 @@ object BotCommands {
         "text" to "Text someone (text Mom on my way)",
         "texts" to "Read latest texts",
         "clip" to "Put text on phone clipboard",
+        "clips" to "Clipboard history (clips, clips <word>)",
         "status" to "Bridge status",
         "help" to "All commands"
     )

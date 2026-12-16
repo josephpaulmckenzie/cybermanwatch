@@ -54,6 +54,23 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.8.0:** just install it over 1.7.1 — same signing
+> key, no uninstall, settings/pairing carry over, no Mac agent
+> change needed. New: **Clipboard Time Machine**. Every clip that
+> passes through Cyberman — `clip <text>`, `mac clip <text>`, and
+> `mac clipboard` fetches — is saved in a phone-side history
+> (latest 50, encrypted at rest like your bot token). `clips`
+> lists the latest 10 with time + phone/mac source; reply with a
+> number to put that clip back on your phone clipboard.
+> `clips <word>` searches; `clip restore <n>` restores to the
+> phone, `mac clip restore <n>` to the Mac; `clips clear` wipes
+> history (asks yes/no first). Honest limit: only clips Cyberman
+> itself touches are recorded — Android blocks background
+> clipboard reading, and a Mac copy you never fetch with
+> `mac clipboard` never reaches the phone, so it isn't captured.
+> History never leaves the phone except previews/entries your
+> paired chat asks for.
+>
 > **Upgrading to 1.7.1:** just install it over 1.7.0 (or straight
 > over 1.6.1, skipping 1.7.0 — it includes everything) — same signing
 > key, no uninstall, settings/pairing carry over. New:
@@ -263,6 +280,16 @@ Messages from anyone else who finds your bot are ignored.
 - `mac clipboard` — read your Mac clipboard to your watch (truncated
   at 3500 chars); `mac clip <text>` — set your Mac clipboard.
 - `clip <text>` — put text on your phone clipboard.
+- `clips` — Clipboard Time Machine: latest 10 saved clips (time,
+  phone/mac source, preview). Reply with a number within
+  15 minutes to restore that clip to your phone clipboard.
+  `clips <word>` searches history (numbers stay the same).
+  `clip restore <n>` / `mac clip restore <n>` restore entry n to
+  the phone / Mac clipboard. `clips clear` wipes history after a
+  yes/no confirm. Only clips passing through Cyberman are saved
+  (see the 1.8.0 upgrade note) — latest 50, encrypted on the
+  phone. Follow-up priority: a pending text confirmation beats a
+  clips number, which beats the numbered menu.
 - `photo` / `photo front` — snap the phone camera, photo lands in the
   bot chat. Needs the one-time camera grant in Step 3 — Permissions;
   only ever fires on this command from your paired chat.
@@ -420,9 +447,12 @@ regression guard for Mac control, and v1.6 clipboard/photo/battery
 parsing, battery-alert decisions, and menu appends, and v1.7
 SMS parsing, contact matching, and the confirmation state
 machine, and v1.7 clock-time light scheduling incl.
-passed-time rollover, and v1.7.1 play-by-artist parsing
-(play query vs filler/resume, volume phrases) — 183 tests.
-Version 1.7.1
-(versionCode 15), signed with the preserved key at
+passed-time rollover, v1.7.1 play-by-artist parsing
+(play query vs filler/resume, volume phrases), and v1.8
+clipboard-history logic (cap/dedupe/search/restore parsing,
+pick/clear session, SMS-vs-clips-vs-menu follow-up priority)
+— 203 tests.
+Version 1.8.0
+(versionCode 16), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

@@ -176,6 +176,25 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_BATTERY_ALERTED_10, false)
         set(value) { sp.edit().putBoolean(KEY_BATTERY_ALERTED_10, value).commit() }
 
+    // --- Clipboard Time Machine (v1.8) ---
+
+    /**
+     * Clip history JSON, encrypted like the bot token: clipboard
+     * contents are exactly the kind of thing that must not sit in
+     * plaintext prefs. If encryption fails the save is dropped
+     * (history just doesn't persist) — never plaintext.
+     */
+    var clipHistoryJson: String
+        get() = readSecret(KEY_CLIP_HISTORY)
+        set(value) {
+            if (value.isEmpty()) {
+                sp.edit().remove(KEY_CLIP_HISTORY).apply()
+            } else if (!saveSecret(KEY_CLIP_HISTORY, value)) {
+                android.util.Log.w(
+                    "CybermanWatch", "clip history not saved: $lastSecretError")
+            }
+        }
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -256,5 +275,6 @@ class Prefs(context: Context) {
         private const val KEY_BATTERY_ALERTS = "battery_alerts_enabled"
         private const val KEY_BATTERY_ALERTED_20 = "battery_alerted_20"
         private const val KEY_BATTERY_ALERTED_10 = "battery_alerted_10"
+        private const val KEY_CLIP_HISTORY = "clip_history_enc"
     }
 }

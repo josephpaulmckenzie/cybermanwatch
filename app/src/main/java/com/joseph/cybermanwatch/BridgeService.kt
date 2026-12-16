@@ -290,24 +290,39 @@ class BridgeService : Service() {
         val numberText = DictationText.structuredArg(trimmed)
         val number = numberText.toIntOrNull()
 
-        // Pending SMS confirmation/choice takes priority over menus:
-        // yes sends, no cancels, a number picks the contact. Any
-        // other command cancels the pending text first (never send
-        // on a stale yes later).
-        if (handler.hasPendingSms()) {
-            if (word in setOf("yes", "y", "yeah", "yep", "send", "no", "cancel") ||
-                (number != null && numberText.all { it.isDigit() })
-            ) {
+        // Follow-up priority (FollowupPriority): pending SMS
+        // confirmation outranks a clips pick/clear, which outranks
+        // the numbered menu — a bare number or yes/no belongs to
+        // exactly one of them. Any other command cancels the
+        // pending states first (never act on a stale yes/number).
+        val isBareNumber = number != null && numberText.all { it.isDigit() }
+        when (FollowupPriority.decide(
+            smsActive = handler.hasPendingSms(),
+            clipsActive = handler.hasPendingClip(),
+            word = word,
+            isBareNumber = isBareNumber
+        )) {
+            FollowupPriority.Target.SMS -> {
                 api.sendMessage(prefs.chatId, handler.handleSmsFollowup(trimmed))
                 return
             }
-            handler.cancelPendingSms()
-        }
-
-        // Bare number: only meaningful while a menu is active.
-        if (number != null && numberText.all { it.isDigit() }) {
-            handleNumber(api, prefs, number)
-            return
+            FollowupPriority.Target.CLIPS -> {
+                // An SMS confirmation, if one was somehow also open,
+                // is cancelled rather than left to catch a later yes.
+                handler.cancelPendingSms()
+                api.sendMessage(prefs.chatId, handler.handleClipFollowup(trimmed))
+                return
+            }
+            FollowupPriority.Target.MENU -> {
+                handler.cancelPendingSms()
+                handler.cancelPendingClip()
+                handleNumber(api, prefs, number!!)
+                return
+            }
+            FollowupPriority.Target.NONE -> {
+                handler.cancelPendingSms()
+                handler.cancelPendingClip()
+            }
         }
 
         // Section words jump straight to that menu (also what the

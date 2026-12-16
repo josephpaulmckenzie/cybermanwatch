@@ -59,6 +59,7 @@ class CommandHandler(private val context: Context) {
                 Command.MAC -> mac(parsed.argument)
                 Command.SPARK -> spark(parsed.argument)
                 Command.CLIP -> clip(parsed.argument)
+                Command.CLIPS -> clips(parsed.argument)
                 Command.PHOTO -> photo(parsed.argument)
                 Command.BATTERY -> battery()
                 Command.TEXT -> text(parsed.argument)
@@ -348,7 +349,16 @@ class CommandHandler(private val context: Context) {
     // --- Mac control (CybermanMac agent, LAN only) ---
 
     private fun mac(arg: String): String {
-        val action = MacCommandParser.parse(arg)
+        var action = MacCommandParser.parse(arg)
+        // Clipboard Time Machine: 'mac clip restore <n>' resolves the
+        // saved entry here (history is phone-side), then sets it.
+        if (action is MacCommandParser.MacAction.ClipboardRestore) {
+            val entry = ClipHistoryLogic.entryAt(
+                ClipHistoryStore.load(context), action.number)
+                ?: return "🕰 No saved clip ${action.number}. " +
+                    "Send 'clips' to see what's saved."
+            action = MacCommandParser.MacAction.ClipboardSet(entry.text)
+        }
         if (action is MacCommandParser.MacAction.Help) return MacCommandParser.USAGE
         if (action is MacCommandParser.MacAction.Invalid) return action.message
         val prefs = Prefs(context)
@@ -357,8 +367,12 @@ class CommandHandler(private val context: Context) {
                 "scroll to 'Mac control', enter your Mac's IP, port (8765) " +
                 "and the CybermanMac pairing token, tap 'Save Mac settings'. " +
                 "The agent prints all three when it starts on your Mac."
-        return when (val result = MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
-            .execute(action)) {
+        return when (val result = MacClient(
+            prefs.macHost, prefs.macPort, prefs.macToken,
+            onClipboard = { text ->
+                ClipHistoryStore.record(context, text, ClipSource.MAC)
+            }
+        ).execute(action)) {
             is MacResult.Text -> result.message
             is MacResult.Photo -> {
                 val sink = photoSink
@@ -402,10 +416,111 @@ class CommandHandler(private val context: Context) {
         if (text.isBlank())
             return "📋 Usage: clip <text> puts text on your phone clipboard.\n" +
                 "'mac clipboard' reads your Mac clipboard; " +
-                "'mac clip <text>' sets it."
-        return if (PhoneClipboard.set(context, text))
+                "'mac clip <text>' sets it.\n" +
+                "'clips' shows your clipboard history."
+        // 'clipboard history' / 'clip history' mean the Time Machine,
+        // not putting the word "history" on the clipboard.
+        if (DictationText.structuredArg(text) == "history") return clips("")
+        when (val n = ClipCommandParse.parseRestore(text)) {
+            null -> Unit
+            -1 -> return ClipCommandParse.USAGE
+            else -> return restoreClipToPhone(n)
+        }
+        return if (PhoneClipboard.set(context, text)) {
+            ClipHistoryStore.record(context, text, ClipSource.PHONE)
             "📋 On your phone clipboard (${text.length} chars). Paste away."
-        else "📋 Couldn't set the phone clipboard. Try again with the phone unlocked."
+        } else "📋 Couldn't set the phone clipboard. Try again with the phone unlocked."
+    }
+
+    // --- v1.8: Clipboard Time Machine ---
+
+    private val clipSession = ClipPickSession()
+
+    fun hasPendingClip(): Boolean =
+        clipSession.isActive(System.currentTimeMillis())
+
+    fun cancelPendingClip() = clipSession.cancel()
+
+    /**
+     * Follow-up replies while clips state is open: a shown number
+     * restores that entry to the phone clipboard; yes/no answers a
+     * pending 'clips clear'. Priority vs SMS/menu lives in
+     * FollowupPriority (SMS > clips > menu), enforced by BridgeService.
+     */
+    fun handleClipFollowup(raw: String): String {
+        val now = System.currentTimeMillis()
+        val word = DictationText.headWord(raw.trim())
+        val number = DictationText.structuredArg(raw).toIntOrNull()
+        return when {
+            clipSession.isConfirmClear(now) -> when (word) {
+                "yes", "y", "yeah", "yep", "send" -> {
+                    clipSession.confirmClear(now)
+                    ClipHistoryStore.clear(context)
+                    "🕰 Clipboard history wiped."
+                }
+                "no", "cancel" -> {
+                    clipSession.cancel()
+                    "🕰 Kept. History not cleared."
+                }
+                else -> "🕰 Reply yes to wipe clipboard history, no to keep it."
+            }
+            word in setOf("no", "cancel") -> {
+                clipSession.cancel()
+                "🕰 Okay, nothing restored."
+            }
+            number != null -> {
+                val picked = clipSession.choose(number, now)
+                    ?: return "🕰 Pick a number from the list, or reply no."
+                restoreClipToPhone(picked)
+            }
+            else -> "🕰 Reply with a number from the list, or no."
+        }
+    }
+
+    private fun restoreClipToPhone(number: Int): String {
+        val entry = ClipHistoryLogic.entryAt(
+            ClipHistoryStore.load(context), number)
+            ?: return "🕰 No saved clip $number. Send 'clips' to see what's saved."
+        return if (PhoneClipboard.set(context, entry.text)) {
+            // Restoring counts as touching the clip: it moves to the
+            // top of history (consecutive-duplicate collapse keeps
+            // restoring #1 a no-op for list size).
+            ClipHistoryStore.record(context, entry.text, ClipSource.PHONE)
+            "🕰 Clip $number on your phone clipboard " +
+                "(${entry.text.length} chars): " +
+                ClipHistoryLogic.preview(entry.text)
+        } else "📋 Couldn't set the phone clipboard. Try again with the phone unlocked."
+    }
+
+    private fun clips(arg: String): String {
+        val now = System.currentTimeMillis()
+        return when (val parsed = ClipCommandParse.parseClips(arg)) {
+            is ClipCommandParse.Clips.ClearRequest -> {
+                val count = ClipHistoryStore.load(context).size
+                if (count == 0) "🕰 Clipboard history is already empty."
+                else {
+                    clipSession.offerClear(now)
+                    "🕰 Wipe all $count saved clips? Reply yes / no."
+                }
+            }
+            is ClipCommandParse.Clips.ClearConfirmed -> {
+                clipSession.cancel()
+                ClipHistoryStore.clear(context)
+                "🕰 Clipboard history wiped."
+            }
+            is ClipCommandParse.Clips.List -> {
+                val results = ClipHistoryLogic.search(
+                    ClipHistoryStore.load(context), "")
+                clipSession.offerPick(results.map { it.first }, now)
+                ClipHistoryLogic.formatList(results, now)
+            }
+            is ClipCommandParse.Clips.Search -> {
+                val results = ClipHistoryLogic.search(
+                    ClipHistoryStore.load(context), parsed.query)
+                clipSession.offerPick(results.map { it.first }, now)
+                ClipHistoryLogic.formatList(results, now, parsed.query)
+            }
+        }
     }
 
     private fun photo(arg: String): String {
@@ -588,6 +703,9 @@ class CommandHandler(private val context: Context) {
                     "ready (send 'texts' or 'text Mom hi')"
                 else "not granted (Step 3 in the app)"
             ).append("\n")
+            append("Clipboard history: ").append(
+                ClipHistoryStore.load(context).size
+            ).append(" saved (send 'clips')\n")
             append("Flashlight: ").append(if (torchOn) "on" else "off").append("\n")
             val prefs = Prefs(context)
             append("AiDot lights: ").append(
@@ -638,6 +756,10 @@ mac say <text> / mac open <app or url>
 mac clipboard — read Mac clipboard
 mac clip <text> — set Mac clipboard
 clip <text> — set phone clipboard
+clips — clipboard history (reply with a number to restore)
+clips <word> — search saved clips
+clip restore <n> / mac clip restore <n> — restore saved clip
+clips clear — wipe clipboard history (asks first)
 photo / photo front — phone camera to watch
 battery — phone + Mac battery
 texts — read latest texts
