@@ -260,4 +260,250 @@ class CameraAlertsTest {
         assertEquals("1 of 1", CameraAlertsLogic.counterLabel(0, 1))
         assertEquals("", CameraAlertsLogic.counterLabel(0, 0))
     }
+
+    // ------------------------------------------------ v2.1.8 video
+
+    @Test fun macVideoAlertParsedWithThumbAndDuration() {
+        val resp = linkedMapOf<String, Any?>(
+            "ok" to true,
+            "alerts" to listOf(
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-20261215-120000.mp4",
+                    "timeUnixMs" to 1_700_000_300_000L,
+                    "size" to 2_400_000, "source" to "mac",
+                    "type" to "video",
+                    "thumbnailName" to "mac-20261215-120000-thumb.jpg",
+                    "durationSec" to 12.0),
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-20261215-110000.jpg",
+                    "timeUnixMs" to 1_700_000_200_000L,
+                    "size" to 98_765, "source" to "mac",
+                    "type" to "photo")))
+        val alerts = CameraAlertsLogic.parseMacAlerts(resp)
+        assertEquals(2, alerts.size)
+        assertTrue(alerts[0].isVideo)
+        assertEquals("mac-20261215-120000-thumb.jpg",
+            alerts[0].thumbnailName)
+        assertEquals(12.0, alerts[0].durationSec!!, 0.0)
+        assertEquals("▶ 0:12",
+            CameraAlertsLogic.videoBadge(alerts[0]))
+        assertFalse(alerts[1].isVideo)
+        assertNull(CameraAlertsLogic.videoBadge(alerts[1]))
+        // Type inferred from name when wire type absent.
+        val inferred = CameraAlertsLogic.parseMacAlerts(
+            linkedMapOf<String, Any?>("ok" to true, "alerts" to listOf(
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-x.mp4", "timeUnixMs" to 5L,
+                    "size" to 10, "source" to "mac"))))
+        assertTrue(inferred[0].isVideo)
+        assertEquals("mac-x.jpg", inferred[0].thumbnailName)
+    }
+
+    @Test fun macPairedJpgFoldedAndThumbNeverStandalone() {
+        val resp = linkedMapOf<String, Any?>(
+            "ok" to true,
+            "alerts" to listOf(
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-a.mp4", "timeUnixMs" to 300L,
+                    "size" to 10, "source" to "mac", "type" to "video",
+                    "thumbnailName" to "mac-a.jpg"),
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-a.jpg", "timeUnixMs" to 300L,
+                    "size" to 5, "source" to "mac", "type" to "photo"),
+                linkedMapOf<String, Any?>(
+                    "name" to "mac-b-thumb.jpg", "timeUnixMs" to 200L,
+                    "size" to 5, "source" to "mac", "type" to "photo")))
+        val alerts = CameraAlertsLogic.parseMacAlerts(resp)
+        // Paired jpg folds into the video; orphan thumb dropped.
+        assertEquals(1, alerts.size)
+        assertEquals("mac-a.mp4", alerts[0].name)
+    }
+
+    @Test fun parseAlertVideoBase64() {
+        assertEquals("AAAA", CameraAlertsLogic.parseAlertVideo(
+            linkedMapOf<String, Any?>("ok" to true,
+                "name" to "x.mp4", "type" to "video",
+                "videoBase64" to "AAAA")))
+        assertNull(CameraAlertsLogic.parseAlertVideo(
+            linkedMapOf<String, Any?>("ok" to false,
+                "videoBase64" to "AAAA")))
+        assertNull(CameraAlertsLogic.parseAlertVideo(
+            linkedMapOf<String, Any?>("ok" to true,
+                "imageBase64" to "AAAA")))
+    }
+
+    @Test fun serverMp4MotionIsVideoAndPairs() {
+        assertTrue(CameraAlertsLogic.isServerAlertName(
+            "cyberman-motion-20261215-120000.mp4"))
+        assertFalse(CameraAlertsLogic.isServerAlertName(
+            "holiday.mp4"))
+        val json = """{"ok":true,"files":[
+            {"name":"cyberman-motion-20261215-120000.mp4",
+             "size":2400000,"modified":1700000300},
+            {"name":"cyberman-motion-20261215-120000.jpg",
+             "size":90000,"modified":1700000300},
+            {"name":"cyberman-motion-20261215-110000.mp4",
+             "size":2300000,"modified":1700000200},
+            {"name":"cyberman-motion-20261215-110000-thumb.jpg",
+             "size":80000,"modified":1700000200},
+            {"name":"cyberman-motion-20261215-100000-thumb.jpg",
+             "size":70000,"modified":1700000100},
+            {"name":"coin.jpg","size":1,"modified":1700000400}]}"""
+        val alerts = CameraAlertsLogic.parseServerAlerts(json)!!
+        // Two video alerts; paired jpg + thumbs never standalone.
+        assertEquals(2, alerts.size)
+        assertTrue(alerts.all { it.isVideo && it.fromServer })
+        assertEquals("cyberman-motion-20261215-120000.jpg",
+            alerts[0].thumbnailName)
+        assertEquals(
+            "cyberman-motion-20261215-110000-thumb.jpg",
+            alerts[1].thumbnailName)
+    }
+
+    @Test fun localPhoneAlertsPairingThumbExclusion() {
+        val files = listOf(
+            Triple("cyberman-motion-20261215-120000.mp4", 300L, 10L),
+            Triple("cyberman-motion-20261215-120000.jpg", 300L, 5L),
+            Triple("cyberman-motion-20261215-110000.mp4", 200L, 10L),
+            Triple("cyberman-motion-20261215-110000-thumb.jpg",
+                200L, 5L),
+            Triple("cyberman-motion-20261215-100000.jpg", 100L, 5L),
+            Triple("other.jpg", 400L, 5L))
+        val alerts = CameraAlertsLogic.localPhoneAlerts(files)
+        assertEquals(3, alerts.size)
+        assertTrue(alerts[0].isVideo && alerts[0].fromPhoneLocal)
+        assertEquals("cyberman-motion-20261215-120000.jpg",
+            alerts[0].thumbnailName)
+        assertTrue(alerts[1].isVideo)
+        assertFalse(alerts[2].isVideo)
+        assertEquals("Phone", alerts[2].sourceLabel)
+    }
+
+    @Test fun mergePhoneLocalPrimaryOverServer() {
+        val local = CameraAlertsLogic.localPhoneAlerts(listOf(
+            Triple("cyberman-motion-a.mp4", 300L, 10L),
+            Triple("cyberman-motion-a.jpg", 300L, 5L)))
+        val server = listOf(
+            CameraAlert("cyberman-motion-a.mp4", 300L, 10L,
+                "Phone", true, type = "video",
+                thumbnailName = "cyberman-motion-a.jpg"),
+            CameraAlert("cyberman-motion-b.jpg", 200L, 5L,
+                "Phone", true))
+        val merged = CameraAlertsLogic.merge(
+            emptyList(), server, local)
+        // Server copy of the local clip dropped; older server
+        // photo (no local copy) kept.
+        assertEquals(2, merged.size)
+        assertTrue(merged[0].fromPhoneLocal)
+        assertEquals("cyberman-motion-b.jpg", merged[1].name)
+    }
+
+    @Test fun saveNameMp4AndSubtitleBadge() {
+        val video = CameraAlert("cyberman-motion-a.mp4", 1L, 10L,
+            "Phone", false, type = "video", durationSec = 12.0,
+            fromPhoneLocal = true)
+        assertEquals("cyberman-motion-a.mp4",
+            CameraAlertsLogic.saveName(video))
+        assertEquals("cyberman-alert.mp4", CameraAlertsLogic.saveName(
+            CameraAlert("///", null, 0, "Phone", false,
+                type = "video")))
+        val now = 1_700_000_000_000L
+        val sub = CameraAlertsLogic.subtitle(
+            video.copy(timeUnixMs = now), now,
+            TimeZone.getTimeZone("UTC"))
+        assertTrue(sub, sub.contains("▶ 0:12"))
+        assertEquals("0:12", CameraAlertsLogic.durationLabel(12.0))
+        assertEquals("1:05", CameraAlertsLogic.durationLabel(65.0))
+        assertNull(CameraAlertsLogic.durationLabel(null))
+        assertNull(CameraAlertsLogic.durationLabel(0.0))
+    }
+
+    @Test fun retentionSelectionKeepsNewest50ClipsOnly() {
+        val names = mutableListOf<String>()
+        for (i in 1..55) {
+            val stamp = "202612%02d-120000".format(i)
+            names += "cyberman-motion-$stamp.mp4"
+            names += "cyberman-motion-$stamp-thumb.jpg"
+            names += "cyberman-motion-$stamp.jpg"
+        }
+        val deletions = CameraAlertsLogic.retentionDeletions(names)
+        // 5 oldest clips + their thumbs; plain jpgs never deleted.
+        assertEquals(10, deletions.size)
+        assertTrue(deletions.none {
+            it.endsWith(".jpg") && !it.endsWith("-thumb.jpg") })
+        assertTrue("cyberman-motion-20261201-120000.mp4" in deletions)
+        assertTrue(
+            "cyberman-motion-20261201-120000-thumb.jpg" in deletions)
+        assertFalse(
+            "cyberman-motion-20261255-120000.mp4" in deletions)
+        assertTrue(CameraAlertsLogic.retentionDeletions(
+            names.take(20)).isEmpty())
+    }
+
+    @Test fun validLocalAlertNameAndCaps() {
+        assertEquals("cyberman-motion-a.jpg",
+            CameraAlertsLogic.validLocalAlertName(
+                "cyberman-motion-a.jpg"))
+        assertEquals("cyberman-motion-a-thumb.jpg",
+            CameraAlertsLogic.validLocalAlertName(
+                "cyberman-motion-a-thumb.jpg"))
+        assertEquals("cyberman-motion-a.mp4",
+            CameraAlertsLogic.validLocalAlertName(
+                "cyberman-motion-a.mp4"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(
+            "../cyberman-motion-a.jpg"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(
+            "cyberman-motion-a/b.jpg"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(
+            "cyberman-motion-..jpg"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(
+            "evil.jpg"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(
+            "cyberman-motion-a.png"))
+        assertNull(CameraAlertsLogic.validLocalAlertName(null))
+        assertNull(CameraAlertsLogic.validLocalAlertName(""))
+        assertEquals(8L * 1024 * 1024,
+            CameraAlertsLogic.localAlertCapBytes("x.jpg"))
+        assertEquals(32L * 1024 * 1024,
+            CameraAlertsLogic.localAlertCapBytes("x.mp4"))
+    }
+
+    @Test fun rangeParsing() {
+        assertEquals(0L to 99L,
+            CameraAlertsLogic.parseRange("bytes=0-99", 1000))
+        assertEquals(500L to 999L,
+            CameraAlertsLogic.parseRange("bytes=500-", 1000))
+        assertEquals(900L to 999L,
+            CameraAlertsLogic.parseRange("bytes=-100", 1000))
+        assertEquals(0L to 999L,
+            CameraAlertsLogic.parseRange("bytes=0-99999", 1000))
+        assertNull(CameraAlertsLogic.parseRange(null, 1000))
+        assertNull(CameraAlertsLogic.parseRange("bytes=abc", 1000))
+        assertNull(CameraAlertsLogic.parseRange(
+            "bytes=0-10,20-30", 1000))
+        assertNull(CameraAlertsLogic.parseRange("bytes=1000-", 1000))
+        assertTrue(CameraAlertsLogic.rangeUnsatisfiable(
+            "bytes=1000-", 1000))
+        assertFalse(CameraAlertsLogic.rangeUnsatisfiable(
+            "bytes=0-99", 1000))
+        assertFalse(CameraAlertsLogic.rangeUnsatisfiable(null, 1000))
+    }
+
+    @Test fun alertWireMapsShape() {
+        val maps = CameraAlertsLogic.alertWireMaps(listOf(
+            CameraAlert("cyberman-motion-a.mp4", 300L, 10L,
+                "Phone", false, type = "video",
+                thumbnailName = "cyberman-motion-a.jpg",
+                durationSec = 12.0, fromPhoneLocal = true),
+            CameraAlert("cyberman-motion-b.jpg", 200L, 5L,
+                "Phone", false, fromPhoneLocal = true)))
+        assertEquals("video", maps[0]["type"])
+        assertEquals("phone", maps[0]["source"])
+        assertEquals("cyberman-motion-a.jpg",
+            maps[0]["thumbnailName"])
+        assertEquals(12.0, maps[0]["durationSec"])
+        assertEquals("photo", maps[1]["type"])
+        assertFalse(maps[1].containsKey("thumbnailName"))
+        assertFalse(maps[1].containsKey("durationSec"))
+    }
 }

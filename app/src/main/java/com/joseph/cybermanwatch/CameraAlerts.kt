@@ -22,6 +22,16 @@ import java.util.TimeZone
  * when the server answers; when it doesn't, they are silently absent
  * — no warnings, Mac alerts are the point.
  *
+ * v2.1.8: alerts can be video clips (capture mode Photo / Photo+Video
+ * / Video per camera). Wire alert JSON:
+ * {name,timeUnixMs,size,source:"mac"|"phone"|"server",
+ *  type:"photo"|"video",thumbnailName?,durationSec?}. A paired
+ * jpg+mp4 with the same stamp is ONE video alert whose thumbnail is
+ * the jpg; a *-thumb.jpg beside an mp4 is thumbnail-only and never a
+ * standalone alert. Phone alerts also live locally in the app-private
+ * filesDir/camera-alerts/ (primary for phone; server copies merge in
+ * only when the local copy isn't already shown).
+ *
  * Pure parsing/formatting/cache logic here is unit-tested; the
  * dashboard owns the views and the network calls.
  */
@@ -33,9 +43,21 @@ data class CameraAlert(
     /** Display label: "Mac" or "Phone". */
     val sourceLabel: String,
     /** True when the image lives on CybermanServer /files/. */
-    val fromServer: Boolean
+    val fromServer: Boolean,
+    /** "photo" or "video" (wire type; inferred from name if absent). */
+    val type: String = CameraAlertsLogic.TYPE_PHOTO,
+    /** Thumbnail file name for a video alert, when the source has one. */
+    val thumbnailName: String? = null,
+    /** Clip length in seconds for a video alert, when known. */
+    val durationSec: Double? = null,
+    /** True when the file is in the phone's local camera-alerts dir. */
+    val fromPhoneLocal: Boolean = false
 ) {
-    val cacheKey: String get() = "$sourceLabel:$name"
+    val isVideo: Boolean get() = type == CameraAlertsLogic.TYPE_VIDEO
+    val cacheKey: String get() =
+        "$sourceLabel:${if (fromServer) "server" else if (fromPhoneLocal) "local" else "mac"}:$name"
+    /** Cache key for this alert's thumbnail image bytes. */
+    val thumbCacheKey: String get() = "$cacheKey#thumb"
 }
 
 object CameraAlertsLogic {
@@ -44,6 +66,122 @@ object CameraAlertsLogic {
     const val RECENT_THUMBS = 6
     const val SOURCE_MAC = "Mac"
     const val SOURCE_PHONE = "Phone"
+    const val TYPE_PHOTO = "photo"
+    const val TYPE_VIDEO = "video"
+    /** Newest phone clips kept locally; older mp4s (+their -thumb)
+     *  are deleted. Photo jpgs are never retention-deleted. */
+    const val MAX_LOCAL_VIDEOS = 50
+
+    fun isVideoName(name: String): Boolean =
+        name.lowercase(Locale.US).endsWith(".mp4")
+
+    fun isThumbName(name: String): Boolean =
+        name.lowercase(Locale.US).endsWith("-thumb.jpg") ||
+            name.lowercase(Locale.US).endsWith("-thumb.jpeg")
+
+    /** "cyberman-motion-STAMP.mp4" -> "cyberman-motion-STAMP";
+     *  "…-thumb.jpg" -> "…-thumb". Null for other extensions. */
+    fun stemOf(name: String): String? {
+        val lower = name.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".mp4") -> name.dropLast(4)
+            lower.endsWith(".jpg") -> name.dropLast(4)
+            lower.endsWith(".jpeg") -> name.dropLast(5)
+            lower.endsWith(".png") -> name.dropLast(4)
+            else -> null
+        }
+    }
+
+    /** Alert type from wire value, falling back to the file name. */
+    fun alertType(wireType: String?, name: String): String = when {
+        wireType?.trim()?.lowercase(Locale.US) == TYPE_VIDEO -> TYPE_VIDEO
+        wireType?.trim()?.lowercase(Locale.US) == TYPE_PHOTO -> TYPE_PHOTO
+        isVideoName(name) -> TYPE_VIDEO
+        else -> TYPE_PHOTO
+    }
+
+    /** "0:12" / "1:05" clip-length label; null when unknown. */
+    fun durationLabel(durationSec: Double?): String? {
+        if (durationSec == null || durationSec <= 0) return null
+        val total = kotlin.math.round(durationSec).toInt()
+        return "%d:%02d".format(total / 60, total % 60)
+    }
+
+    /** "▶ 0:12" badge for video tiles; "▶" when length unknown. */
+    fun videoBadge(alert: CameraAlert): String? =
+        if (!alert.isVideo) null
+        else durationLabel(alert.durationSec)?.let { "▶ $it" } ?: "▶"
+
+    /**
+     * Pairs a flat file listing (name to (timeMs,size)) into alerts:
+     * an mp4 plus a same-stem jpg is ONE video alert thumbnailed by
+     * that jpg; an mp4 plus a same-stem "-thumb.jpg" is one video
+     * alert thumbnailed by the thumb; a -thumb.jpg is never a
+     * standalone alert (even orphaned); a lone jpg is a photo alert.
+     * [keep] filters which names count at all (server motion filter;
+     * local dir keeps everything alert-shaped).
+     */
+    fun pairFiles(
+        files: List<Triple<String, Long?, Long>>,
+        sourceLabel: String,
+        fromServer: Boolean,
+        fromPhoneLocal: Boolean = false,
+        keep: (String) -> Boolean = { true }
+    ): List<CameraAlert> {
+        val byName = LinkedHashMap<String, Pair<Long?, Long>>()
+        for ((name, time, size) in files) {
+            val base = name.substringAfterLast('/')
+                .substringAfterLast('\\')
+            if (base.isEmpty() || !keep(base)) continue
+            if (stemOf(base) == null) continue
+            byName.putIfAbsent(base, time to size)
+        }
+        val out = mutableListOf<CameraAlert>()
+        val consumedThumbs = mutableSetOf<String>()
+        for ((name, meta) in byName) {
+            if (!isVideoName(name)) continue
+            val stem = stemOf(name)!!
+            val thumb = listOf("$stem.jpg", "$stem.jpeg",
+                "$stem-thumb.jpg", "$stem-thumb.jpeg")
+                .firstOrNull { it in byName }
+            if (thumb != null) consumedThumbs += thumb
+            out += CameraAlert(
+                name, meta.first, meta.second, sourceLabel, fromServer,
+                type = TYPE_VIDEO, thumbnailName = thumb,
+                fromPhoneLocal = fromPhoneLocal)
+        }
+        for ((name, meta) in byName) {
+            if (isVideoName(name) || isThumbName(name)) continue
+            if (name in consumedThumbs) continue
+            out += CameraAlert(
+                name, meta.first, meta.second, sourceLabel, fromServer,
+                type = TYPE_PHOTO, fromPhoneLocal = fromPhoneLocal)
+        }
+        return sorted(out)
+    }
+
+    /**
+     * Retention: given local file names newest-first by the caller's
+     * ordering (we sort by the embedded stamp, which is sortable),
+     * returns the mp4 names to delete beyond [keep] newest, each with
+     * its -thumb.jpg if present. Never returns a plain jpg.
+     */
+    fun retentionDeletions(names: List<String>,
+                           keep: Int = MAX_LOCAL_VIDEOS): List<String> {
+        val videos = names.filter { isVideoName(it) }
+            .sortedDescending() // stamp in name sorts chronologically
+        if (videos.size <= keep) return emptyList()
+        val present = names.toSet()
+        val out = mutableListOf<String>()
+        for (mp4 in videos.drop(keep)) {
+            out += mp4
+            val stem = stemOf(mp4) ?: continue
+            for (thumb in listOf("$stem-thumb.jpg", "$stem-thumb.jpeg")) {
+                if (thumb in present) out += thumb
+            }
+        }
+        return out
+    }
 
     fun alertsPath(limit: Int = MAX_ALERTS): String =
         "/api/lan/camera/alerts?limit=${limit.coerceIn(1, MAX_ALERTS)}"
@@ -54,8 +192,11 @@ object CameraAlertsLogic {
 
     /**
      * Parses the CC alerts reply
-     * {ok,alerts:[{name,timeUnixMs,size,source}]}. Entries without a
-     * usable name are dropped; newest first, unknown times last.
+     * {ok,alerts:[{name,timeUnixMs,size,source,type?,
+     * thumbnailName?,durationSec?}]}. Entries without a usable name
+     * (and thumbnail-only -thumb.jpg entries) are dropped; newest
+     * first, unknown times last. A photo entry whose name is the
+     * thumbnail of a listed video is folded into that video alert.
      */
     fun parseMacAlerts(resp: Map<String, Any?>): List<CameraAlert> {
         if (resp["ok"] == false) return emptyList()
@@ -73,15 +214,37 @@ object CameraAlertsLogic {
                     ?.takeIf { it > 0 }
             val size = (map["size"] as? Number)?.toLong()
                 ?.coerceAtLeast(0) ?: 0L
+            if (isThumbName(name)) continue // thumbnail only, never standalone
             // CC labels its own snapshots; anything it calls phone
             // still came through CC, so keep the Mac fetch path.
             val label = when (map["source"].asStr()?.lowercase(Locale.US)) {
                 "phone" -> SOURCE_PHONE
                 else -> SOURCE_MAC
             }
-            out += CameraAlert(name, time, size, label, fromServer = false)
+            val type = alertType(map["type"].asStr(), name)
+            val thumb = map["thumbnailName"].asStr()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: if (type == TYPE_VIDEO) {
+                    // Older/leaner CC: paired same-stem jpg is the thumb.
+                    stemOf(name)?.let { "$it.jpg" }
+                } else null
+            val duration = (map["durationSec"] as? Number)?.toDouble()
+                ?.takeIf { it > 0 }
+                ?: map["durationSec"].asStr()?.toDoubleOrNull()
+                    ?.takeIf { it > 0 }
+            out += CameraAlert(
+                name, time, size, label, fromServer = false,
+                type = type,
+                thumbnailName = if (type == TYPE_VIDEO) thumb else null,
+                durationSec = if (type == TYPE_VIDEO) duration else null)
         }
-        return sorted(out).take(MAX_ALERTS)
+        // Fold a separately-listed paired jpg into its video alert.
+        val thumbNames = out.filter { it.isVideo }
+            .mapNotNull { it.thumbnailName }.toSet()
+        val folded = out.filter {
+            it.isVideo || it.name !in thumbNames
+        }
+        return sorted(folded).take(MAX_ALERTS)
     }
 
     /** imageBase64 from the CC single-alert reply, or null. */
@@ -91,16 +254,26 @@ object CameraAlertsLogic {
             ?.takeIf { it.isNotEmpty() }
     }
 
+    /** videoBase64 from the CC single-alert reply for an mp4
+     *  ({ok,name,type:"video",videoBase64}), or null. */
+    fun parseAlertVideo(resp: Map<String, Any?>): String? {
+        if (resp["ok"] == false) return null
+        return resp["videoBase64"].asStr()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     /**
-     * Phone snapshots on CybermanServer: image files whose names say
-     * motion/snapshot/alert (the phone uploads cyberman-motion-*.jpg).
-     * Other hosted images (coins, screenshots) are not camera alerts.
+     * Phone alerts on CybermanServer: files whose names say
+     * motion/snapshot/alert (the phone uploads cyberman-motion-*.jpg
+     * and, in video modes, cyberman-motion-*.mp4). Other hosted files
+     * (coins, screenshots) are not camera alerts. A -thumb.jpg only
+     * counts as a video's thumbnail, never standalone (pairFiles).
      */
     fun isServerAlertName(name: String): Boolean {
         val lower = name.lowercase(Locale.US)
-        val image = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-            lower.endsWith(".png")
-        if (!image) return false
+        val media = lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") || lower.endsWith(".mp4")
+        if (!media) return false
         return "motion" in lower || "snapshot" in lower ||
             "alert" in lower
     }
@@ -119,12 +292,11 @@ object CameraAlertsLogic {
         } ?: return null
         if (root["ok"] != true) return null
         val files = root["files"].asList() ?: return null
-        val out = mutableListOf<CameraAlert>()
+        val triples = mutableListOf<Triple<String, Long?, Long>>()
         for (item in files) {
             val map = item.asMap() ?: continue
             val name = map["name"].asStr()?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: continue
-            if (!isServerAlertName(name)) continue
             val modified = (map["modified"] as? Number)?.toLong()
             val timeMs = when {
                 modified == null || modified <= 0 -> null
@@ -133,11 +305,42 @@ object CameraAlertsLogic {
             }
             val size = (map["size"] as? Number)?.toLong()
                 ?.coerceAtLeast(0) ?: 0L
-            out += CameraAlert(name, timeMs, size, SOURCE_PHONE,
-                fromServer = true)
+            triples += Triple(name, timeMs, size)
         }
-        return sorted(out).take(MAX_ALERTS)
+        // Pairing: mp4+jpg / mp4+-thumb.jpg = one video alert.
+        return pairFiles(triples, SOURCE_PHONE, fromServer = true) {
+            isServerAlertName(it)
+        }.take(MAX_ALERTS)
     }
+
+    /**
+     * Phone-local alerts from a filesDir/camera-alerts listing
+     * (name,lastModifiedMs,size). Only cyberman-motion-* media count;
+     * pairing/thumbnail rules as everywhere else.
+     */
+    fun localPhoneAlerts(
+        files: List<Triple<String, Long?, Long>>
+    ): List<CameraAlert> =
+        pairFiles(files, SOURCE_PHONE, fromServer = false,
+            fromPhoneLocal = true) { name ->
+            name.lowercase(Locale.US).startsWith("cyberman-motion-")
+        }.take(MAX_ALERTS)
+
+    /** Wire maps for GET /api/camera/alerts (phone-local alerts). */
+    fun alertWireMaps(alerts: List<CameraAlert>): List<Map<String, Any?>> =
+        alerts.map { a ->
+            val map = linkedMapOf<String, Any?>(
+                "name" to a.name,
+                "timeUnixMs" to a.timeUnixMs,
+                "size" to a.sizeBytes,
+                "source" to if (a.fromServer) "server"
+                    else if (a.sourceLabel == SOURCE_MAC) "mac" else "phone",
+                "type" to a.type
+            )
+            a.thumbnailName?.let { map["thumbnailName"] = it }
+            a.durationSec?.let { map["durationSec"] = it }
+            map
+        }
 
     /** Newest first; unknown times sink to the bottom. */
     fun sorted(alerts: List<CameraAlert>): List<CameraAlert> =
@@ -145,10 +348,32 @@ object CameraAlertsLogic {
             compareByDescending<CameraAlert> { it.timeUnixMs ?: Long.MIN_VALUE }
                 .thenBy { it.name })
 
-    /** Mac + phone merged, newest first, capped for display. */
+    /**
+     * Mac + phone-local + server merged, newest first, capped.
+     * Phone-local is primary for phone alerts: a server copy of a
+     * file already shown locally (same name, or the paired jpg/mp4
+     * of a local alert) is dropped so one motion shows once.
+     */
     fun merge(mac: List<CameraAlert>,
-              server: List<CameraAlert>): List<CameraAlert> =
-        sorted(mac + server).take(MAX_ALERTS)
+              server: List<CameraAlert>,
+              phoneLocal: List<CameraAlert> = emptyList()
+    ): List<CameraAlert> {
+        val localNames = mutableSetOf<String>()
+        for (a in phoneLocal) {
+            localNames += a.name
+            a.thumbnailName?.let { localNames += it }
+            stemOf(a.name)?.let { stem ->
+                localNames += "$stem.jpg"
+                localNames += "$stem.mp4"
+                localNames += "$stem-thumb.jpg"
+            }
+        }
+        val serverKept = server.filter { a ->
+            a.name !in localNames &&
+                (a.thumbnailName == null || a.thumbnailName !in localNames)
+        }
+        return sorted(mac + phoneLocal + serverKept).take(MAX_ALERTS)
+    }
 
     /** Newest alerts for the Security Cameras card strip. */
     fun recentAlerts(alerts: List<CameraAlert>): List<CameraAlert> =
@@ -161,7 +386,9 @@ object CameraAlertsLogic {
     /** Identity of a rendered list, to skip no-change rebuilds. */
     fun listKey(alerts: List<CameraAlert>): String =
         alerts.joinToString("|") {
-            "${it.cacheKey}@${it.timeUnixMs ?: 0}:${it.sizeBytes}"
+            "${it.cacheKey}@${it.timeUnixMs ?: 0}:${it.sizeBytes}" +
+                ":${it.type}:${it.thumbnailName ?: ""}" +
+                ":${it.durationSec ?: ""}"
         }
 
     fun timeLabel(timeUnixMs: Long?, nowMs: Long,
@@ -192,22 +419,18 @@ object CameraAlertsLogic {
         }
     }
 
-    /** "Mac · Today 2:03 PM · 123 KB" (size omitted when unknown). */
+    /** "Mac · Today 2:03 PM · 123 KB" (size omitted when unknown);
+     *  video alerts read "Phone · Today 2:03 PM · ▶ 0:12 · 2.1 MB". */
     fun subtitle(alert: CameraAlert, nowMs: Long,
                  timeZone: TimeZone = TimeZone.getDefault()): String =
         buildString {
             append(alert.sourceLabel)
             append(" · ").append(timeLabel(alert.timeUnixMs, nowMs, timeZone))
+            videoBadge(alert)?.let { append(" · ").append(it) }
             if (alert.sizeBytes > 0) {
                 append(" · ").append(ServerFormat.humanSize(alert.sizeBytes))
             }
         }
-
-    /**
-     * Safe Downloads filename for Save: basename only, no path
-     * separators or odd characters, real image extension kept
-     * (.jpg default).
-     */
     /**
      * Enlarged-view navigation (v2.1.6): list is newest first, so
      * Previous (delta -1) goes to the newer alert and Next (+1) to
@@ -223,6 +446,11 @@ object CameraAlertsLogic {
     fun counterLabel(index: Int, size: Int): String =
         if (size <= 0) "" else "${index + 1} of $size"
 
+    /**
+     * Safe Downloads filename for Save: basename only, no path
+     * separators or odd characters, real extension kept (.mp4 for
+     * video alerts, .jpg default for photos).
+     */
     fun saveName(alert: CameraAlert): String {
         val base = alert.name.substringAfterLast('/')
             .substringAfterLast('\\')
@@ -230,11 +458,82 @@ object CameraAlertsLogic {
             .trim('-', '.')
         val lower = cleaned.lowercase(Locale.US)
         return when {
-            cleaned.isEmpty() -> "cyberman-alert.jpg"
+            cleaned.isEmpty() ->
+                if (alert.isVideo) "cyberman-alert.mp4"
+                else "cyberman-alert.jpg"
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                lower.endsWith(".png") -> cleaned
+                lower.endsWith(".png") || lower.endsWith(".mp4") -> cleaned
+            alert.isVideo -> "$cleaned.mp4"
             else -> "$cleaned.jpg"
         }
+    }
+
+    /**
+     * Strict basename validation for GET /api/camera/alert?name=:
+     * a plain cyberman-motion-* .jpg/.mp4 file name, no separators,
+     * no traversal, no leading dot. Null = refuse (400).
+     */
+    fun validLocalAlertName(name: String?): String? {
+        val n = name?.trim() ?: return null
+        if (n.isEmpty() || n.length > 128) return null
+        if (n.contains('/') || n.contains('\\') || n.contains("..")) {
+            return null
+        }
+        if (!Regex("""[A-Za-z0-9._-]+""").matches(n)) return null
+        val lower = n.lowercase(Locale.US)
+        if (!lower.startsWith("cyberman-motion-")) return null
+        if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".mp4"))) return null
+        return n
+    }
+
+    /** Byte cap for serving one local alert file. */
+    fun localAlertCapBytes(name: String): Long =
+        if (isVideoName(name)) 32L * 1024 * 1024 else 8L * 1024 * 1024
+
+    /**
+     * Parses an HTTP Range header ("bytes=start-end", "bytes=start-",
+     * "bytes=-suffix") against [total] bytes. Returns the inclusive
+     * (start,end) to serve with 206, or null when absent/invalid/
+     * unsatisfiable (caller serves the full body, or 416 for a
+     * well-formed but unsatisfiable range — see [rangeUnsatisfiable]).
+     */
+    fun parseRange(header: String?, total: Long): Pair<Long, Long>? {
+        if (header == null || total <= 0) return null
+        val spec = header.trim().lowercase(Locale.US)
+        if (!spec.startsWith("bytes=")) return null
+        val range = spec.removePrefix("bytes=").trim()
+        if (range.contains(',')) return null // multi-range: serve full
+        val dash = range.indexOf('-')
+        if (dash < 0) return null
+        val startText = range.substring(0, dash).trim()
+        val endText = range.substring(dash + 1).trim()
+        if (startText.isEmpty() && endText.isEmpty()) return null
+        if (startText.isEmpty()) {
+            val suffix = endText.toLongOrNull() ?: return null
+            if (suffix <= 0) return null
+            return maxOf(0L, total - suffix) to (total - 1)
+        }
+        val start = startText.toLongOrNull() ?: return null
+        if (start < 0 || start >= total) return null
+        val end = if (endText.isEmpty()) total - 1
+            else endText.toLongOrNull() ?: return null
+        if (end < start) return null
+        return start to minOf(end, total - 1)
+    }
+
+    /** True for a well-formed Range that starts past EOF (416). */
+    fun rangeUnsatisfiable(header: String?, total: Long): Boolean {
+        if (header == null || total < 0) return false
+        val spec = header.trim().lowercase(Locale.US)
+        if (!spec.startsWith("bytes=")) return false
+        val range = spec.removePrefix("bytes=").trim()
+        if (range.contains(',')) return false
+        val dash = range.indexOf('-')
+        if (dash <= 0) return false
+        val start = range.substring(0, dash).trim().toLongOrNull()
+            ?: return false
+        return start >= total && total > 0 || (total == 0L && start >= 0)
     }
 }
 

@@ -24,14 +24,17 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -168,6 +171,7 @@ object DashboardLogic {
     fun macCameraShortLabel(status: Map<String, Any?>?): String =
         when {
             status == null -> "Mac: unreachable"
+            status["recording"] == true -> "Mac: ARMED · ● recording"
             status["armed"] == true -> "Mac: ARMED"
             else -> "Mac: off"
         }
@@ -189,6 +193,35 @@ object DashboardLogic {
         return cur == normalizeSensitivity(option)
     }
 
+    /** Capture segmented control (v2.1.8): wire values in display
+     *  order; labels Photo / Photo+Video / Video. */
+    val CAPTURE_OPTIONS = CaptureMode.OPTIONS.map { it.wire }
+
+    fun captureLabel(value: String): String =
+        CaptureMode.labelFor(value) ?: value
+
+    /** Strict normalize: unknown/missing -> null (no highlight). */
+    fun normalizeCaptureMode(raw: String?): String? =
+        CaptureMode.normalize(raw)
+
+    fun captureSelected(current: String?, option: String): Boolean =
+        CaptureMode.selected(current, option)
+
+    /** Honest per-mode explanation for contentDescription/toast. */
+    fun captureDescription(cameraLabel: String, wire: String): String =
+        when (CaptureMode.parseStrict(wire)) {
+            CaptureMode.PHOTO ->
+                "$cameraLabel capture Photo: motion saves a photo"
+            CaptureMode.PHOTO_VIDEO ->
+                "$cameraLabel capture Photo+Video: motion saves a " +
+                    "photo and a 12 second clip"
+            CaptureMode.VIDEO ->
+                "$cameraLabel capture Video only: watch gets a " +
+                    "thumbnail buzz, no photo is saved, motion " +
+                    "saves a 12 second clip"
+            null -> "$cameraLabel capture $wire"
+        }
+
     fun macCameraLabel(status: Map<String, Any?>?): String {
         if (status == null) return "Mac camera: Command Center unreachable"
         val armed = status["armed"] == true
@@ -200,6 +233,18 @@ object DashboardLogic {
             normalizeSensitivity(status["sensitivity"].asStr())?.let {
                 append(" · sensitivity ").append(it)
             }
+            normalizeCaptureMode(status["captureMode"].asStr())?.let {
+                append("\nCapture: ").append(captureLabel(it))
+                if (it == CaptureMode.VIDEO.wire) append(
+                    " (watch gets a thumbnail buzz; no photo is saved)")
+            }
+            if (status["recording"] == true) {
+                append("\n● Recording a clip now…")
+            }
+            status["lastVideoNote"].asStr()
+                ?.takeIf { it.isNotBlank() }?.let {
+                    append("\n").append(it)
+                }
             if (status["awakeHeld"] == true) append(" · Mac kept awake")
             if (!err.isNullOrBlank()) append("\n⚠ ").append(err)
         }
@@ -462,6 +507,10 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private val phoneSensBtns = mutableMapOf<String, Button>()
     private val macSensBtns = mutableMapOf<String, Button>()
     private var macCamSensitivity: String? = null
+    // Capture segmented buttons (v2.1.8), keyed by wire value.
+    private val phoneCaptureBtns = mutableMapOf<String, Button>()
+    private val macCaptureBtns = mutableMapOf<String, Button>()
+    private var macCamCaptureMode: String? = null
     private lateinit var alertsState: TextView
     private lateinit var alertsStrip: LinearLayout
     private lateinit var alertsViewAllBtn: Button
@@ -472,6 +521,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         mutableMapOf<String, MutableList<ImageView>>()
     private var macAlerts: List<CameraAlert> = emptyList()
     private var serverAlerts: List<CameraAlert> = emptyList()
+    /** Phone-local alerts (filesDir/camera-alerts), primary for phone. */
+    private var phoneAlerts: List<CameraAlert> = emptyList()
     private var macAlertsError: String? = null
     private var macAlertsLoaded = false
     private var alertsRenderedKey: String? = null
@@ -725,6 +776,18 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 }
             })
             updatePhoneSensButtons()
+            addView(text("Capture", 13.5f, textMuted, bold = true))
+            addView(flow().apply {
+                for (opt in DashboardLogic.CAPTURE_OPTIONS) {
+                    addView(segBtn(
+                        DashboardLogic.captureLabel(opt),
+                        DashboardLogic.captureDescription(
+                            "Phone camera", opt)) {
+                        setPhoneCapture(opt)
+                    }.also { phoneCaptureBtns[opt] = it })
+                }
+            })
+            updatePhoneCaptureButtons()
             addView(text("Mac camera", 15.5f, textMain, bold = true))
             macCamState = oneLine(text(macShort, 14.5f, textMuted))
             macCamDetails = detailsText()
@@ -743,6 +806,17 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                         "Mac camera sensitivity $opt") {
                         setMacSensitivity(opt)
                     }.also { macSensBtns[opt] = it })
+                }
+            })
+            addView(text("Capture", 13.5f, textMuted, bold = true))
+            addView(flow().apply {
+                for (opt in DashboardLogic.CAPTURE_OPTIONS) {
+                    addView(segBtn(
+                        DashboardLogic.captureLabel(opt),
+                        DashboardLogic.captureDescription(
+                            "Mac camera", opt)) {
+                        setMacCapture(opt)
+                    }.also { macCaptureBtns[opt] = it })
                 }
             })
             updateMacCamButtons()
@@ -1102,16 +1176,25 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         saveJpegNamed(jpeg, "$prefix-$stamp.jpg")
     }
 
-    private fun saveJpegNamed(jpeg: ByteArray, name: String) {
-        bg("saveJpeg") {
+    private fun saveJpegNamed(jpeg: ByteArray, name: String) =
+        saveBytesNamed(jpeg, name)
+
+    /** Save alert bytes to Downloads; MIME follows the extension
+     *  (.mp4 clips save as video/mp4, photos as images). */
+    private fun saveBytesNamed(bytes: ByteArray, name: String) {
+        bg("saveBytes") {
             val where = try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, name)
                         put(MediaStore.Downloads.MIME_TYPE,
-                            if (name.lowercase(Locale.US)
-                                    .endsWith(".png")) "image/png"
-                            else "image/jpeg")
+                            when {
+                                name.lowercase(Locale.US)
+                                    .endsWith(".mp4") -> "video/mp4"
+                                name.lowercase(Locale.US)
+                                    .endsWith(".png") -> "image/png"
+                                else -> "image/jpeg"
+                            })
                         put(MediaStore.Downloads.RELATIVE_PATH,
                             Environment.DIRECTORY_DOWNLOADS)
                     }
@@ -1119,14 +1202,14 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: throw IllegalStateException("no uri")
                     activity.contentResolver.openOutputStream(uri)
-                        ?.use { it.write(jpeg) }
+                        ?.use { it.write(bytes) }
                         ?: throw IllegalStateException("no stream")
                     "Downloads/$name"
                 } else {
                     val dir = activity.getExternalFilesDir(
                         Environment.DIRECTORY_PICTURES)
                     val file = File(dir, name)
-                    FileOutputStream(file).use { it.write(jpeg) }
+                    FileOutputStream(file).use { it.write(bytes) }
                     file.absolutePath
                 }
             } catch (e: Exception) {
@@ -1134,7 +1217,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             }
             ui {
                 toast(if (where != null) "Saved $where"
-                    else "Couldn't save the photo.")
+                    else "Couldn't save that file.")
             }
         }
     }
@@ -1181,6 +1264,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         if (::phoneCamDetails.isInitialized)
             phoneCamDetails.text = status.format()
         updatePhoneSensButtons()
+        updatePhoneCaptureButtons()
     }
 
     /** Phone highlight from persisted prefs: every path that
@@ -1200,6 +1284,59 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         SecurityCamera.setSensitivity(activity, sens)
         toast("Phone camera sensitivity: $option")
         refreshCamera()
+    }
+
+    /** Phone capture highlight from persisted prefs (same reason
+     *  as sensitivity: every path writes prefs). */
+    private fun updatePhoneCaptureButtons() {
+        val current = prefs.cameraCaptureMode
+        for ((opt, b) in phoneCaptureBtns) {
+            styleSeg(b,
+                DashboardLogic.captureSelected(current, opt), true)
+        }
+    }
+
+    private fun setPhoneCapture(option: String) {
+        val mode = CaptureMode.parseStrict(option) ?: return
+        SecurityCamera.setCaptureMode(activity, mode)
+        toast(DashboardLogic.captureDescription("Phone camera", option))
+        refreshCamera()
+    }
+
+    private fun updateMacCaptureButtons() {
+        for ((opt, b) in macCaptureBtns) {
+            styleSeg(b,
+                DashboardLogic.captureSelected(macCamCaptureMode, opt),
+                macCamReachable)
+        }
+    }
+
+    private fun setMacCapture(option: String) {
+        if (!prefs.isMacConfigured()) {
+            toast("Set up Mac control in Settings first.")
+            return
+        }
+        bg("macCamCapture") {
+            val resp = MacCameraLanClient.setCaptureMode(
+                prefs.macHost, prefs.macToken, option)
+            ui {
+                if (resp["ok"] == false) {
+                    toast(resp["error"].asStr()
+                        ?: "Mac camera error")
+                } else {
+                    val status = resp["macCamera"].asMap()
+                    macCamCaptureMode = DashboardLogic
+                        .normalizeCaptureMode(
+                            status?.get("captureMode").asStr())
+                        ?: option
+                    macCamReachable = true
+                    toast(DashboardLogic.captureDescription(
+                        "Mac camera", option))
+                    updateMacCaptureButtons()
+                }
+                refreshMacCamera()
+            }
+        }
     }
 
     private fun updateMacSensButtons() {
@@ -1322,6 +1459,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                     macCamSensitivity = DashboardLogic
                         .normalizeSensitivity(
                             status?.get("sensitivity").asStr())
+                    macCamCaptureMode = DashboardLogic
+                        .normalizeCaptureMode(
+                            status?.get("captureMode").asStr())
                 }
                 if (resp["ok"] == false) {
                     macShort = "Mac: unreachable"
@@ -1354,6 +1494,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         state(macDisarmBtn, disarm)
         state(macLiveBtn, live)
         updateMacSensButtons()
+        updateMacCaptureButtons()
     }
 
     private fun setMacCameraArmed(target: Boolean) {
@@ -1460,16 +1601,19 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
     }
 
-    // ---- Camera alerts (v2.1.4) ------------------------------------------
+    // ---- Camera alerts (v2.1.4, video v2.1.8) ---------------------------
     /**
-     * Mac alerts are primary; phone snapshots from CybermanServer
-     * merge in only when the server answers — offline is silent.
-     * Auto-refresh at most once a minute while visible; the Refresh
-     * button forces it. Recent alerts strip at the bottom of the
-     * Security Cameras card shows the newest few thumbnails (3
-     * fetches at a time, cached); View all opens the full history
-     * dialog. Tap any photo to enlarge + Save .jpg.
+     * Mac alerts + phone-local alerts (filesDir/camera-alerts) are
+     * primary; phone copies on CybermanServer merge in only when
+     * the server answers and the local copy isn't already shown —
+     * offline is silent. Auto-refresh at most once a minute while
+     * visible; the Refresh button forces it. Recent alerts strip
+     * at the bottom of the Security Cameras card shows the newest
+     * few thumbnails (video tiles carry a ▶ badge); View all opens
+     * the full history. Tap to enlarge/play + Save .jpg/.mp4.
      */
+    private fun mergedAlerts(): List<CameraAlert> =
+        CameraAlertsLogic.merge(macAlerts, serverAlerts, phoneAlerts)
     private fun refreshAlerts(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && macAlertsLoaded &&
@@ -1498,6 +1642,21 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 }
             }
         }
+        // Phone-local alerts: primary for phone, no network.
+        bg("alertsLocal") {
+            val local = try {
+                SecurityCamera.localAlerts(activity)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            ui {
+                if (CameraAlertsLogic.listKey(local) !=
+                    CameraAlertsLogic.listKey(phoneAlerts)) {
+                    phoneAlerts = local
+                    renderAlerts()
+                }
+            }
+        }
         // Server is optional: separate fetch so a sleeping iPhone
         // never delays Mac alerts, and failure changes nothing.
         bg("alertsServer") {
@@ -1520,7 +1679,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
 
     private fun renderAlerts() {
         if (!::alertsState.isInitialized) return
-        val merged = CameraAlertsLogic.merge(macAlerts, serverAlerts)
+        val merged = mergedAlerts()
         val now = System.currentTimeMillis()
         alertsState.text = when {
             !macAlertsLoaded && merged.isEmpty() ->
@@ -1560,7 +1719,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        val merged = CameraAlertsLogic.merge(macAlerts, serverAlerts)
+        val merged = mergedAlerts()
         fillAllAlerts(box, merged, System.currentTimeMillis())
         allAlertsBox = box
         AlertDialog.Builder(activity)
@@ -1592,14 +1751,16 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             macAlertsError != null && history.isEmpty() ->
                 macAlertsError!!
             history.isEmpty() ->
-                "No camera alerts yet. Arm the Mac camera and " +
-                    "motion snapshots will show here."
+                "No camera alerts yet. Arm a camera and motion " +
+                    "photos/clips will show here."
             else -> buildString {
                 append(history.size)
                     .append(if (history.size == 1) " alert" else " alerts")
-                append(" · tap a photo to enlarge + save")
+                append(" · tap an alert to enlarge/play + save")
+                if (phoneAlerts.isNotEmpty())
+                    append("\nIncludes phone alerts saved on this phone")
                 if (serverAlerts.isNotEmpty())
-                    append("\nIncludes phone snapshots from CybermanServer")
+                    append("\nIncludes phone alerts from CybermanServer")
                 if (macAlertsError != null)
                     append("\n⚠ ").append(macAlertsError)
             }
@@ -1641,10 +1802,30 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         val image = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = rounded(insetBg, 12, cardBorder)
-            contentDescription = "Camera alert ${alert.name}"
-            tag = alert.cacheKey
-            layoutParams = LinearLayout.LayoutParams(
+            contentDescription = "Camera alert ${alert.name}" +
+                if (alert.isVideo) " (video)" else ""
+            tag = alert.thumbCacheKey
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(84))
+        }
+        val frame = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            addView(image)
+            // Video tiles: ▶ badge + duration over the thumbnail.
+            CameraAlertsLogic.videoBadge(alert)?.let { badge ->
+                addView(text(badge, 12f, Color.WHITE, bold = true).apply {
+                    background = rounded(
+                        Color.parseColor("#B3000000"), 999)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.START
+                    ).apply { leftMargin = dp(6); bottomMargin = dp(6) }
+                })
+            }
         }
         val cell = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1658,7 +1839,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 ).apply { rightMargin = dp(6) }
             }
-            addView(image)
+            addView(frame)
             addView(text(
                 "${alert.sourceLabel} · " +
                     CameraAlertsLogic.timeLabel(alert.timeUnixMs, now),
@@ -1668,29 +1849,32 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             })
             setOnClickListener { openAlert(alert) }
         }
-        val cached = alertCache.get(alert.cacheKey)
+        val cached = alertCache.get(alert.thumbCacheKey)
+            ?: if (!alert.isVideo) alertCache.get(alert.cacheKey) else null
         if (cached != null) {
             decodeThumb(cached)?.let { image.setImageBitmap(it) }
         } else {
             // One fetch per alert even when strip + dialog both
             // show it; every waiting cell gets the bitmap.
             val first = synchronized(pendingThumbs) {
-                val waiting = pendingThumbs.getOrPut(alert.cacheKey) {
+                val waiting = pendingThumbs.getOrPut(alert.thumbCacheKey) {
                     mutableListOf()
                 }
                 waiting.add(image)
                 waiting.size == 1
             }
             if (first) thumbPool.execute {
-                val bytes = fetchAlertImage(alert)
-                if (bytes != null) alertCache.put(alert.cacheKey, bytes)
+                val bytes = fetchAlertThumb(alert)
+                if (bytes != null) {
+                    alertCache.put(alert.thumbCacheKey, bytes)
+                }
                 val bmp = bytes?.let { decodeThumb(it) }
                 ui {
                     val waiting = synchronized(pendingThumbs) {
-                        pendingThumbs.remove(alert.cacheKey)
+                        pendingThumbs.remove(alert.thumbCacheKey)
                     }.orEmpty()
                     if (bmp != null) for (view in waiting) {
-                        if (view.tag == alert.cacheKey)
+                        if (view.tag == alert.thumbCacheKey)
                             view.setImageBitmap(bmp)
                     }
                 }
@@ -1715,24 +1899,77 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         null
     }
 
-    /** Blocking image fetch for one alert; null on any failure. */
-    private fun fetchAlertImage(alert: CameraAlert): ByteArray? {
+    /**
+     * Blocking fetch of one named alert file's bytes from wherever
+     * the alert lives (phone-local file, CybermanServer, or CC LAN
+     * imageBase64). Null on any failure. Caps follow the file type.
+     */
+    private fun fetchAlertFileBytes(alert: CameraAlert,
+                                    name: String): ByteArray? {
+        val cap = CameraAlertsLogic.localAlertCapBytes(name)
+        if (alert.fromPhoneLocal) {
+            val safe = CameraAlertsLogic.validLocalAlertName(name)
+                ?: return null
+            val file = File(SecurityCamera.alertsDir(activity), safe)
+            if (!file.isFile || file.length() > cap) return null
+            return try {
+                file.readBytes().takeIf { it.isNotEmpty() }
+            } catch (e: Exception) {
+                null
+            }
+        }
         if (alert.fromServer) {
             return CybermanServerClient(
                 prefs.serverHost, prefs.serverPort)
-                .fetchFileBytes(alert.name)
+                .fetchFileBytes(name, maxBytes = cap.toInt())
         }
         if (!prefs.isMacConfigured()) return null
         val resp = MacCameraLanClient.alertImage(
-            prefs.macHost, prefs.macToken, alert.name)
+            prefs.macHost, prefs.macToken, name)
         val b64 = CameraAlertsLogic.parseAlertImage(resp)
             ?: return null
+        return decodeBase64Capped(b64, cap)
+    }
+
+    private fun decodeBase64Capped(b64: String, cap: Long): ByteArray? {
+        // Base64 inflates by 4/3; reject before decoding huge strings.
+        if (b64.length > cap / 3 * 4 + 1024) return null
         return try {
             android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                .takeIf { it.isNotEmpty() }
+                .takeIf { it.isNotEmpty() && it.size <= cap }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Thumbnail bytes: the paired/-thumb jpg for video, the photo
+     *  itself for photo alerts. */
+    private fun fetchAlertThumb(alert: CameraAlert): ByteArray? {
+        val name = if (alert.isVideo) {
+            alert.thumbnailName ?: return null
+        } else alert.name
+        return fetchAlertFileBytes(alert, name)
+    }
+
+    /** Full photo bytes for the enlarged view. */
+    private fun fetchAlertImage(alert: CameraAlert): ByteArray? =
+        fetchAlertFileBytes(alert, alert.name)
+
+    /**
+     * Clip bytes for playback/save: phone-local file direct,
+     * CybermanServer download, or CC LAN videoBase64.
+     */
+    private fun fetchAlertVideo(alert: CameraAlert): ByteArray? {
+        if (alert.fromPhoneLocal || alert.fromServer) {
+            return fetchAlertFileBytes(alert, alert.name)
+        }
+        if (!prefs.isMacConfigured()) return null
+        val resp = MacCameraLanClient.alertVideo(
+            prefs.macHost, prefs.macToken, alert.name)
+        val b64 = CameraAlertsLogic.parseAlertVideo(resp)
+            ?: return null
+        return decodeBase64Capped(
+            b64, CameraAlertsLogic.localAlertCapBytes(alert.name))
     }
 
     /**
@@ -1740,12 +1977,13 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
      * full loaded history list (newest first; Previous = newer,
      * Next = older), whether opened from the Recent strip or the
      * View all grid. Counter shows position; buttons disable at
-     * the ends (no wrap); caption/title/Save follow the current
-     * image; swipe left/right on the photo also navigates.
+     * the ends (no wrap); caption/title/Save (.jpg/.mp4) follow the
+     * current alert; video plays in a VideoView with controls;
+     * swipe left/right on the photo/caption also navigates.
      */
     private fun openAlert(alert: CameraAlert) {
         val merged = CameraAlertsLogic.historyAlerts(
-            CameraAlertsLogic.merge(macAlerts, serverAlerts))
+            mergedAlerts())
         val list = if (merged.any { it.cacheKey == alert.cacheKey })
             merged else listOf(alert)
         val start = list.indexOfFirst {
@@ -1763,6 +2001,20 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             minimumHeight = dp(260)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val video = VideoView(activity).apply {
+            setBackgroundColor(Color.BLACK)
+            minimumHeight = dp(260)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(300))
+        }
+        val mediaFrame = FrameLayout(activity).apply {
+            addView(image)
+            addView(video)
         }
         val caption = text("", 13f, textMuted).apply {
             setPadding(dp(16), dp(10), dp(16), dp(4))
@@ -1775,11 +2027,71 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         lateinit var prevBtn: Button
         lateinit var nextBtn: Button
         lateinit var dialog: AlertDialog
+        var cacheFile: File? = null
+
+        fun stopPlayback() {
+            try {
+                if (video.isPlaying) video.pause()
+                video.stopPlayback()
+            } catch (e: Exception) { }
+        }
+
+        fun playVideo(alert: CameraAlert, bytes: ByteArray) {
+            // VideoView needs a file/URI: stage bytes in cacheDir.
+            // Phone-local clips play straight from their real file.
+            val file = if (alert.fromPhoneLocal) {
+                val safe = CameraAlertsLogic
+                    .validLocalAlertName(alert.name)
+                safe?.let {
+                    File(SecurityCamera.alertsDir(activity), it)
+                }?.takeIf { it.isFile }
+            } else null
+            val playFile = file ?: try {
+                val dir = File(activity.cacheDir, "alert-clips")
+                    .apply { mkdirs() }
+                File(dir, CameraAlertsLogic.saveName(alert)).apply {
+                    writeBytes(bytes)
+                }.also { cacheFile = it }
+            } catch (e: Exception) {
+                null
+            }
+            if (playFile == null) {
+                caption.text = "Couldn't stage that clip for " +
+                    "playback.\n${alert.name}"
+                return
+            }
+            image.visibility = View.GONE
+            video.visibility = View.VISIBLE
+            val controller = MediaController(activity)
+            controller.setAnchorView(video)
+            video.setMediaController(controller)
+            video.setOnErrorListener { _, _, _ ->
+                caption.text = "Couldn't play that clip on this " +
+                    "phone.\n${alert.name}"
+                true
+            }
+            video.setVideoPath(playFile.absolutePath)
+            video.requestFocus()
+            video.start()
+        }
+
+        fun showPhoto(alert: CameraAlert, bytes: ByteArray) {
+            stopPlayback()
+            video.visibility = View.GONE
+            image.visibility = View.VISIBLE
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?.let { image.setImageBitmap(it) }
+            caption.text = "${CameraAlertsLogic.subtitle(
+                alert, System.currentTimeMillis())}\n${alert.name}"
+        }
+
         fun show(i: Int) {
+            stopPlayback()
             index = i
             val alert = list[index]
             val now = System.currentTimeMillis()
-            dialog.setTitle("${alert.sourceLabel} camera alert")
+            dialog.setTitle("${alert.sourceLabel} camera alert" +
+                if (alert.isVideo) " (video)" else "")
             caption.text = "${CameraAlertsLogic.subtitle(alert, now)}\n${alert.name}"
             counter.text = CameraAlertsLogic.counterLabel(index, list.size)
             prevBtn.isEnabled =
@@ -1788,46 +2100,88 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 CameraAlertsLogic.navTarget(index, 1, list.size) != null
             prevBtn.alpha = if (prevBtn.isEnabled) 1f else 0.35f
             nextBtn.alpha = if (nextBtn.isEnabled) 1f else 0.35f
+            // Save button follows the current alert type.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
+                if (alert.isVideo) "Save .mp4" else "Save .jpg"
             val token = ++requestToken
-            val cached = alertCache.get(alert.cacheKey)
-            if (cached != null) {
-                currentBytes = cached
-                BitmapFactory.decodeByteArray(cached, 0, cached.size)
-                    ?.let { image.setImageBitmap(it) }
-            } else {
-                currentBytes = null
-                caption.text = "Loading alert photo…\n${alert.name}"
-                bg("alertOpen") {
-                    val bytes = fetchAlertImage(alert)
-                    if (bytes != null) alertCache.put(alert.cacheKey, bytes)
+            currentBytes = null
+            if (alert.isVideo) {
+                // Show the thumbnail while the clip loads.
+                video.visibility = View.GONE
+                image.visibility = View.VISIBLE
+                alertCache.get(alert.thumbCacheKey)?.let { thumb ->
+                    BitmapFactory.decodeByteArray(thumb, 0, thumb.size)
+                        ?.let { image.setImageBitmap(it) }
+                }
+                caption.text = "Loading alert clip…\n${alert.name}"
+                thread(name = "alert-clip", isDaemon = true) {
+                    val bytes = fetchAlertVideo(alert)
                     ui {
                         if (token != requestToken) return@ui
                         if (bytes != null) {
                             currentBytes = bytes
-                            BitmapFactory.decodeByteArray(
-                                bytes, 0, bytes.size)
-                                ?.let { image.setImageBitmap(it) }
-                            caption.text =
-                                "${CameraAlertsLogic.subtitle(alert, System.currentTimeMillis())}\n${alert.name}"
+                            caption.text = "${CameraAlertsLogic.subtitle(
+                                alert, System.currentTimeMillis())}" +
+                                "\n${alert.name}"
+                            playVideo(alert, bytes)
                         } else {
                             caption.text = "Couldn't load that alert " +
-                                "photo — is " +
-                                (if (alert.fromServer) "CybermanServer"
-                                 else "Command Center") +
-                                " reachable?\n${alert.name}"
+                                "clip — is " +
+                                when {
+                                    alert.fromPhoneLocal ->
+                                        "the clip still on this phone?"
+                                    alert.fromServer ->
+                                        "CybermanServer reachable?"
+                                    else -> "Command Center reachable?"
+                                } + "\n${alert.name}"
+                        }
+                    }
+                }
+            } else {
+                val cached = alertCache.get(alert.cacheKey)
+                    ?: alertCache.get(alert.thumbCacheKey)
+                if (cached != null) {
+                    currentBytes = cached
+                    showPhoto(alert, cached)
+                } else {
+                    caption.text = "Loading alert photo…\n${alert.name}"
+                    bg("alertOpen") {
+                        val bytes = fetchAlertImage(alert)
+                        if (bytes != null) {
+                            alertCache.put(alert.cacheKey, bytes)
+                        }
+                        ui {
+                            if (token != requestToken) return@ui
+                            if (bytes != null) {
+                                currentBytes = bytes
+                                showPhoto(alert, bytes)
+                            } else {
+                                caption.text = "Couldn't load that " +
+                                    "alert photo — is " +
+                                    when {
+                                        alert.fromPhoneLocal ->
+                                            "the photo still on this phone?"
+                                        alert.fromServer ->
+                                            "CybermanServer reachable?"
+                                        else ->
+                                            "Command Center reachable?"
+                                    } + "\n${alert.name}"
+                            }
                         }
                     }
                 }
             }
-            // Prefetch neighbors so Previous/Next feels instant.
+            // Prefetch neighbor thumbnails/photos (not whole clips)
+            // so Previous/Next feels instant.
             for (d in listOf(-1, 1)) {
                 val n = CameraAlertsLogic.navTarget(index, d, list.size)
                     ?: continue
                 val neighbor = list[n]
-                if (alertCache.get(neighbor.cacheKey) == null) {
+                if (alertCache.get(neighbor.thumbCacheKey) == null &&
+                    alertCache.get(neighbor.cacheKey) == null) {
                     thumbPool.execute {
-                        fetchAlertImage(neighbor)?.let {
-                            alertCache.put(neighbor.cacheKey, it)
+                        fetchAlertThumb(neighbor)?.let {
+                            alertCache.put(neighbor.thumbCacheKey, it)
                         }
                     }
                 }
@@ -1846,7 +2200,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             addView(prevBtn); addView(counter); addView(nextBtn)
         }
         var downX = 0f
-        image.setOnTouchListener { _, event ->
+        val swipe = View.OnTouchListener { _, event ->
             when (event.action) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     downX = event.x; true
@@ -1862,25 +2216,34 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 else -> false
             }
         }
+        image.setOnTouchListener(swipe)
+        // VideoView keeps its own touches for the media controller;
+        // swipe nav lives on the photo + caption area.
+        caption.setOnTouchListener(swipe)
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            addView(image); addView(caption); addView(navRow)
+            addView(mediaFrame); addView(caption); addView(navRow)
         }
         dialog = AlertDialog.Builder(activity)
             .setTitle("Camera alert")
             .setView(box)
             .setPositiveButton("Save .jpg") { _, _ ->
                 val bytes = currentBytes
-                if (bytes != null) saveJpegNamed(
-                    bytes, CameraAlertsLogic.saveName(list[index]))
-                else toast("That alert photo is still loading.")
+                val alert = list[index]
+                if (bytes != null) saveBytesNamed(
+                    bytes, CameraAlertsLogic.saveName(alert))
+                else toast("That alert is still loading.")
             }
             .setNegativeButton("Close", null)
             .create()
+        dialog.setOnDismissListener {
+            requestToken++
+            stopPlayback()
+            try { cacheFile?.delete() } catch (e: Exception) { }
+        }
         dialog.show()
         show(start)
     }
-
     // ---- Texts -----------------------------------------------------------
     private fun openTexts() {
         if (!SmsStore.canRead(activity)) {

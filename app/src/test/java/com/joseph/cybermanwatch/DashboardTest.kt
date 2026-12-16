@@ -121,4 +121,42 @@ class DashboardTest {
         assertEquals("vunknown", AppVersion.format(null, 0))
         assertEquals("vunknown (27)", AppVersion.format("", 27))
     }
+
+    @Test fun captureSegmentedOptionsAndHighlight() {
+        assertEquals(listOf("photo", "photo_video", "video"),
+            DashboardLogic.CAPTURE_OPTIONS)
+        assertEquals(listOf("Photo", "Photo+Video", "Video"),
+            DashboardLogic.CAPTURE_OPTIONS.map {
+                DashboardLogic.captureLabel(it) })
+        for (opt in DashboardLogic.CAPTURE_OPTIONS) {
+            assertTrue(DashboardLogic.captureSelected(opt, opt))
+        }
+        assertFalse(DashboardLogic.captureSelected(
+            "photo", "video"))
+        assertFalse(DashboardLogic.captureSelected(null, "video"))
+        assertFalse(DashboardLogic.captureSelected("bogus", "video"))
+        assertEquals("photo_video",
+            DashboardLogic.normalizeCaptureMode(" Photo_Video "))
+        assertNull(DashboardLogic.normalizeCaptureMode("bogus"))
+        // Video-only honesty in the description.
+        assertTrue(DashboardLogic.captureDescription(
+            "Phone camera", "video").contains("no photo is saved"))
+        assertTrue(DashboardLogic.captureDescription(
+            "Mac camera", "video").contains("thumbnail buzz"))
+    }
+
+    @Test fun macCameraLabelCaptureAndRecording() {
+        val label = DashboardLogic.macCameraLabel(linkedMapOf(
+            "armed" to true, "alertCount" to 2,
+            "captureMode" to "photo_video", "recording" to true))
+        assertTrue(label, label.contains("Capture: Photo+Video"))
+        assertTrue(label, label.contains("Recording"))
+        assertEquals("Mac: ARMED · ● recording",
+            DashboardLogic.macCameraShortLabel(linkedMapOf(
+                "armed" to true, "recording" to true)))
+        val videoOnly = DashboardLogic.macCameraLabel(linkedMapOf(
+            "armed" to true, "captureMode" to "video"))
+        assertTrue(videoOnly,
+            videoOnly.contains("no photo is saved"))
+    }
 }

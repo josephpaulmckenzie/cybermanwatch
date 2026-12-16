@@ -728,6 +728,8 @@ class MacClient(private val host: String,
  */
 object MacCameraLanClient {
     const val PORT = 8772
+    /** ~48M chars of JSON ≈ 36MB of clip; phone clips are ~2-3MB. */
+    private const val MAX_RESPONSE_CHARS = 48_000_000
 
     fun status(host: String, token: String): Map<String, Any?> =
         request(host, token, "GET", "/api/lan/maccamera/status", null)
@@ -744,6 +746,15 @@ object MacCameraLanClient {
         request(host, token, "POST", "/api/lan/maccamera/sensitivity",
             MiniJson.stringify(
                 linkedMapOf("sensitivity" to sensitivity)))
+
+    /** Mac camera capture mode (v2.1.8): "photo"|"photo_video"|"video",
+     *  applies live + persists on the Mac. Status replies carry
+     *  captureMode/recording in the macCamera map. */
+    fun setCaptureMode(host: String, token: String,
+                       captureMode: String): Map<String, Any?> =
+        request(host, token, "POST", "/api/lan/maccamera/capture-mode",
+            MiniJson.stringify(
+                linkedMapOf("captureMode" to captureMode)))
 
     /** Live-view session; auto-expires server-side if frames stop.
      *  (Wire path keeps Command Center's /preview name.) */
@@ -763,11 +774,21 @@ object MacCameraLanClient {
         request(host, token, "GET",
             CameraAlertsLogic.alertsPath(limit), null)
 
-    /** One alert image (v2.1.4): {ok,name,imageBase64}. */
+    /** One alert image (v2.1.4): {ok,name,imageBase64}. Also used
+     *  with a video alert's thumbnailName for its tile. */
     fun alertImage(host: String, token: String,
                    name: String): Map<String, Any?> =
         request(host, token, "GET",
             CameraAlertsLogic.alertPath(name), null)
+
+    /** One alert clip (v2.1.8): GET with an .mp4 name returns
+     *  {ok,name,type:"video",videoBase64}. Longer read timeout:
+     *  a 12s clip base64s to a few MB over the LAN. */
+    fun alertVideo(host: String, token: String,
+                   name: String): Map<String, Any?> =
+        request(host, token, "GET",
+            CameraAlertsLogic.alertPath(name), null,
+            readTimeoutMs = 30_000)
 
     /** Normalized request URL; embedded agent port never overrides 8772. */
     internal fun requestUrl(host: String, path: String): String {
@@ -827,7 +848,8 @@ object MacCameraLanClient {
     }
 
     private fun request(host: String, token: String, method: String,
-                        path: String, body: String?): Map<String, Any?> {
+                        path: String, body: String?,
+                        readTimeoutMs: Int = 8_000): Map<String, Any?> {
         val urlText = requestUrl(host, path)
         if (urlText.isEmpty())
             return failure("No Mac address saved — set up Mac " +
@@ -841,7 +863,7 @@ object MacCameraLanClient {
                 as HttpURLConnection).apply {
                 requestMethod = method
                 connectTimeout = 3_000
-                readTimeout = 8_000
+                readTimeout = readTimeoutMs
                 useCaches = false
                 instanceFollowRedirects = false
                 setRequestProperty("Authorization", authHeader(token))
@@ -864,8 +886,25 @@ object MacCameraLanClient {
                     IOException("invalid HTTP response"), token))
             val stream = if (code in 200..299) conn.inputStream
                 else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() } ?: ""
+            // Bounded read: a clip's videoBase64 is a few MB; refuse
+            // anything absurd instead of exhausting memory.
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { r ->
+                val sb = StringBuilder()
+                val buf = CharArray(16_384)
+                while (true) {
+                    val n = r.read(buf)
+                    if (n < 0) break
+                    sb.append(buf, 0, n)
+                    if (sb.length > MAX_RESPONSE_CHARS) {
+                        return failure(
+                            "Command Center sent an alert reply that " +
+                                "is too large to load on the phone " +
+                                "(over ${MAX_RESPONSE_CHARS / 1_000_000} MB).",
+                            code)
+                    }
+                }
+                sb.toString()
+            } ?: ""
             if (code !in 200..299)
                 return failure(httpError(code, text, host, token), code)
             val map = try {

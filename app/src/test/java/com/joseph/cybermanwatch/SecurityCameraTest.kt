@@ -417,4 +417,73 @@ class SecurityCameraTest {
         assertTrue(text, text.contains("motion paused"))
         assertTrue(text, text.contains("live view (front)"))
     }
+
+    // ------------------------------------------------ v2.1.8 capture
+
+    @Test fun captureModeParseLabelsStrict() {
+        assertEquals(CaptureMode.PHOTO,
+            CaptureMode.parseStrict("photo"))
+        assertEquals(CaptureMode.PHOTO_VIDEO,
+            CaptureMode.parseStrict("photo_video"))
+        assertEquals(CaptureMode.VIDEO,
+            CaptureMode.parseStrict(" Video "))
+        assertNull(CaptureMode.parseStrict("bogus"))
+        assertNull(CaptureMode.parseStrict(""))
+        assertNull(CaptureMode.parseStrict(null))
+        // Lenient prefs parse defaults to photo_video.
+        assertEquals(CaptureMode.PHOTO_VIDEO, CaptureMode.parse(null))
+        assertEquals(CaptureMode.PHOTO_VIDEO,
+            CaptureMode.parse("bogus"))
+        assertEquals(listOf("Photo", "Photo+Video", "Video"),
+            CaptureMode.OPTIONS.map { it.label })
+        assertEquals(listOf("photo", "photo_video", "video"),
+            CaptureMode.OPTIONS.map { it.wire })
+        assertTrue(CaptureMode.PHOTO_VIDEO.includesVideo)
+        assertTrue(CaptureMode.PHOTO_VIDEO.includesPhoto)
+        assertFalse(CaptureMode.PHOTO.includesVideo)
+        assertFalse(CaptureMode.VIDEO.includesPhoto)
+    }
+
+    @Test fun videoSizeChoiceCapsAndAspect() {
+        val sizes = listOf(
+            1920 to 1080, 1280 to 720, 640 to 480, 640 to 360,
+            320 to 240, 176 to 144)
+        // 4:3 motion frame -> 640x480, never above the cap.
+        assertEquals(640 to 480,
+            VideoSizeChoice.choose(sizes, 640, 480))
+        // 16:9 frame -> 640x360.
+        assertEquals(640 to 360,
+            VideoSizeChoice.choose(sizes, 640, 360))
+        assertNull(VideoSizeChoice.choose(
+            listOf(1920 to 1080), 640, 480))
+        assertNull(VideoSizeChoice.choose(emptyList(), 640, 480))
+        assertEquals(30, VideoSizeChoice.chooseFps(
+            listOf(15 to 30, 24 to 24)))
+        assertEquals(24, VideoSizeChoice.chooseFps(
+            listOf(15 to 24)))
+        assertEquals(20, VideoSizeChoice.chooseFps(
+            listOf(10 to 20)))
+        assertEquals(30, VideoSizeChoice.chooseFps(emptyList()))
+        assertEquals(90, VideoSizeChoice.orientationHint(90, false))
+        assertEquals(270, VideoSizeChoice.orientationHint(90, true))
+        assertEquals(0, VideoSizeChoice.orientationHint(360, false))
+    }
+
+    @Test fun statusFormatCaptureAndRecording() {
+        val base = SecurityCameraStatus(
+            armed = true, live = false, front = false,
+            sensitivity = Sensitivity.MEDIUM, sessionRunning = true,
+            lastMotionAtMs = 0, alertCount = 0,
+            lastError = null, lastAlertNote = null,
+            captureMode = CaptureMode.VIDEO)
+        val text = base.format()
+        assertTrue(text, text.contains("Capture: Video"))
+        assertTrue(text, text.contains("no photo is saved"))
+        val recording = base.copy(recording = true,
+            lastVideoNote = "Last clip: x.mp4 saved on phone")
+        assertTrue(recording.format().contains("Recording"))
+        assertTrue(recording.format().contains("Last clip"))
+        assertTrue(recording.shortLabel().contains("● recording"))
+        assertFalse(base.shortLabel().contains("recording"))
+    }
 }

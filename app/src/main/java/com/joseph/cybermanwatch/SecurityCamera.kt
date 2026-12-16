@@ -12,10 +12,14 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,6 +73,80 @@ enum class Sensitivity(val pixelDelta: Int, val changedFraction: Double) {
             values().firstOrNull {
                 it.name.equals(name?.trim(), ignoreCase = true)
             }
+    }
+}
+
+/**
+ * Capture mode per camera (v2.1.8). Wire values are shared with
+ * Command Center: "photo" | "photo_video" | "video"; labels
+ * Photo | Photo+Video | Video. Default photo_video. Video-only
+ * still takes a snapshot for the Telegram/watch thumbnail buzz,
+ * but saves/uploads no photo — only the clip (+ local -thumb.jpg).
+ */
+enum class CaptureMode(val wire: String, val label: String) {
+    PHOTO("photo", "Photo"),
+    PHOTO_VIDEO("photo_video", "Photo+Video"),
+    VIDEO("video", "Video");
+
+    val includesVideo: Boolean get() = this != PHOTO
+    val includesPhoto: Boolean get() = this != VIDEO
+
+    companion object {
+        val DEFAULT = PHOTO_VIDEO
+        val OPTIONS: List<CaptureMode> = listOf(PHOTO, PHOTO_VIDEO, VIDEO)
+
+        /** Lenient parse for persisted prefs: unknown -> default. */
+        fun parse(wire: String?): CaptureMode =
+            parseStrict(wire) ?: DEFAULT
+
+        /** Strict parse for API input: unknown/missing -> null (400). */
+        fun parseStrict(wire: String?): CaptureMode? =
+            values().firstOrNull {
+                it.wire.equals(wire?.trim(), ignoreCase = true)
+            }
+
+        fun normalize(wire: String?): String? = parseStrict(wire)?.wire
+        fun labelFor(wire: String?): String? = parseStrict(wire)?.label
+        fun selected(current: String?, option: String): Boolean {
+            val cur = normalize(current) ?: return false
+            return cur == normalize(option)
+        }
+    }
+}
+
+/** Pure video-size choice: largest supported size at or under
+ *  640x480, preferring the motion frame's aspect ratio. */
+object VideoSizeChoice {
+    fun choose(sizes: List<Pair<Int, Int>>,
+               frameW: Int, frameH: Int): Pair<Int, Int>? {
+        val usable = sizes.filter {
+            it.first in 176..640 && it.second in 144..480 &&
+                it.first % 2 == 0 && it.second % 2 == 0
+        }
+        if (usable.isEmpty()) return null
+        val frameAspect = if (frameH > 0) frameW.toDouble() / frameH
+            else 4.0 / 3.0
+        return usable.sortedWith(
+            compareBy<Pair<Int, Int>> {
+                kotlin.math.abs(it.first.toDouble() / it.second - frameAspect)
+            }.thenByDescending { it.first.toLong() * it.second }
+        ).first()
+    }
+
+    /** Recorder fps from AE target ranges: 30 if supported, else
+     *  24, else the best available upper bound (15..30). */
+    fun chooseFps(ranges: List<Pair<Int, Int>>): Int {
+        if (ranges.any { 30 in it.first..it.second }) return 30
+        if (ranges.any { 24 in it.first..it.second }) return 24
+        val best = ranges.maxOfOrNull { it.second } ?: return 30
+        return best.coerceIn(15, 30)
+    }
+
+    /** Orientation hint for the recorder from sensor orientation and
+     *  facing (front cameras mirror). Pure. */
+    fun orientationHint(sensorOrientation: Int, front: Boolean): Int {
+        val base = ((sensorOrientation % 360) + 360) % 360
+        return if (front) (360 - base) % 360 else base
     }
 }
 
@@ -312,7 +390,10 @@ data class SecurityCameraStatus(
     val arming: Boolean = false,
     val lastFrameAtMs: Long = 0,
     val armedFront: Boolean = front,
-    val liveFront: Boolean = front
+    val liveFront: Boolean = front,
+    val captureMode: CaptureMode = CaptureMode.DEFAULT,
+    val recording: Boolean = false,
+    val lastVideoNote: String? = null
 ) {
     val motionPaused: Boolean get() =
         LiveFacingPolicy.motionPaused(armed, armedFront, live, liveFront)
@@ -320,16 +401,21 @@ data class SecurityCameraStatus(
 
     /** Concise one-liner for the dashboard card; [format] is the
      *  full detail behind the Details toggle. */
-    fun shortLabel(): String = when {
-        armed && sessionRunning && motionPaused ->
-            "Phone: ARMED ${facingLabel(armedFront)} · motion paused"
-        armed && sessionRunning ->
-            "Phone: ARMED ${facingLabel(armedFront)}" +
-                if (live) " + live ${facingLabel(liveFront)}" else ""
-        armed -> "Phone: arming…"
-        live && sessionRunning -> "Phone: live ${facingLabel(liveFront)}"
-        live -> "Phone: live starting…"
-        else -> "Phone: off"
+    fun shortLabel(): String {
+        val base = when {
+            armed && sessionRunning && motionPaused ->
+                "Phone: ARMED ${facingLabel(armedFront)} · motion paused"
+            armed && sessionRunning ->
+                "Phone: ARMED ${facingLabel(armedFront)}" +
+                    if (live) " + live ${facingLabel(liveFront)}" else ""
+            armed -> "Phone: arming…"
+            live && sessionRunning -> "Phone: live ${facingLabel(liveFront)}"
+            live -> "Phone: live starting…"
+            else -> "Phone: off"
+        }
+        // Capture mode lives in format() (Details); the one-liner
+        // only grows for the transient recording state.
+        return if (recording) "$base · ● recording" else base
     }
 
     fun format(nowMs: Long = System.currentTimeMillis()): String = buildString {
@@ -355,6 +441,10 @@ data class SecurityCameraStatus(
         if (motionPaused) append(
             "\nStop live view and motion watching resumes on the " +
                 "${facingLabel(armedFront)} camera.")
+        append("\nCapture: ").append(captureMode.label)
+        if (captureMode == CaptureMode.VIDEO) append(
+            " (watch gets a thumbnail buzz; no photo is saved)")
+        if (recording) append("\n● Recording a clip now…")
         append("\nMotion alerts sent: ").append(alertCount)
         if (lastMotionAtMs > 0) {
             append("\nLast motion: ").append(timeLabel(lastMotionAtMs))
@@ -364,6 +454,7 @@ data class SecurityCameraStatus(
             append("\nLast motion: none yet")
         }
         lastAlertNote?.let { append("\n").append(it) }
+        lastVideoNote?.let { append("\n").append(it) }
         lastError?.let { append("\n⚠️ ").append(it) }
         if (armed) append(
             "\nKeep the phone plugged in — camera + motion watch " +
@@ -393,6 +484,11 @@ object SecurityCamera {
     private const val SAMPLE_INTERVAL_MS = 400L
     private const val LIVE_IDLE_STOP_MS = 60_000L
     private const val ALERT_COOLDOWN_MS = 60_000L
+    /** Motion clip length (v2.1.8): ~12s, no audio, ever. */
+    const val CLIP_MS = 12_000L
+    /** A partial clip shorter than this is discarded, not kept. */
+    const val MIN_CLIP_MS = 2_000L
+    const val ALERTS_DIR = "camera-alerts"
 
     private val lock = Any()
     @Volatile private var appContext: Context? = null
@@ -404,6 +500,15 @@ object SecurityCamera {
     @Volatile private var armedFront = false
     @Volatile private var liveFront = false
     @Volatile private var sensitivity = Sensitivity.MEDIUM
+    @Volatile private var captureMode = CaptureMode.DEFAULT
+    @Volatile private var captureModeLoaded = false
+    @Volatile private var recording = false
+    @Volatile private var lastVideoNote: String? = null
+    /** Session was configured WITH the recorder surface. */
+    @Volatile private var sessionHasRecorder = false
+    /** Recorder surface configure failed once: don't retry it until
+     *  the mode/facing changes (motion/snapshot keep working). */
+    @Volatile private var videoUnavailableNote: String? = null
     @Volatile private var sessionRunning = false
     @Volatile private var opening = false
     @Volatile private var lastMotionAtMs = 0L
@@ -430,6 +535,18 @@ object SecurityCamera {
     private var frameWidth = 0
     private var frameHeight = 0
 
+    // Recorder (v2.1.8): persistent input surface lives for the
+    // session; a fresh MediaRecorder is prepared per clip onto it.
+    private var recorderSurface: Surface? = null
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var videoFps = 30
+    private var activeRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var recordingStartedAtMs = 0L
+    private var recordingStamp: String? = null
+    private var clipStopThread: Thread? = null
+
     private var prevGrid: IntArray? = null
     private var lastSampleMs = 0L
     private val gate = MotionGate(ALERT_COOLDOWN_MS, consecutiveNeeded = 2)
@@ -447,18 +564,111 @@ object SecurityCamera {
     fun init(context: Context, beforeCameraHook: () -> Unit) {
         appContext = context.applicationContext
         beforeCamera = beforeCameraHook
+        loadCaptureMode(context)
     }
 
     fun isSessionRunning(): Boolean = sessionRunning
     fun isArmed(): Boolean = armed
+    fun isRecording(): Boolean = recording
+    fun captureMode(): CaptureMode = captureMode
+
+    private fun loadCaptureMode(context: Context) {
+        if (captureModeLoaded) return
+        captureMode = CaptureMode.parse(Prefs(context).cameraCaptureMode)
+        captureModeLoaded = true
+    }
 
     fun status(): SecurityCameraStatus = SecurityCameraStatus(
         armed, live, front, sensitivity, sessionRunning,
         lastMotionAtMs, alertCount, lastError, lastAlertNote,
         arming = (armed || live) && !sessionRunning,
         lastFrameAtMs = lastFrameAtMs,
-        armedFront = armedFront, liveFront = liveFront
+        armedFront = armedFront, liveFront = liveFront,
+        captureMode = captureMode,
+        recording = recording,
+        lastVideoNote = lastVideoNote
     )
+
+    /**
+     * Sets + persists the phone capture mode (dashboard, Settings,
+     * phone API). If armed/live and the session's surface set must
+     * change (photo <-> video modes), the session restarts; a clip
+     * in progress is finalized/discarded first, never leaked.
+     */
+    fun setCaptureMode(context: Context, mode: CaptureMode) {
+        appContext = context.applicationContext
+        var restart = false
+        synchronized(lock) {
+            val surfaceSetChanges =
+                captureMode.includesVideo != mode.includesVideo
+            captureMode = mode
+            captureModeLoaded = true
+            Prefs(context).cameraCaptureMode = mode.wire
+            // A fresh mode choice deserves a fresh video attempt.
+            videoUnavailableNote = null
+            if (surfaceSetChanges && (armed || live)) {
+                stopRecordingLocked("capture mode changed")
+                if (sessionRunning || opening) {
+                    stopSessionLocked()
+                    restart = true
+                }
+            }
+        }
+        if (restart) {
+            thread(name = "seccam-mode-restart", isDaemon = true) {
+                val err = ensureSession(context)
+                if (err != null) scheduleRetry()
+            }
+        }
+    }
+
+    /** App-private dir holding phone motion photos/clips. */
+    fun alertsDir(context: Context): File =
+        File(context.filesDir, ALERTS_DIR).apply { mkdirs() }
+
+    /** Phone-local alerts, newest first (dashboard + phone API). */
+    fun localAlerts(context: Context): List<CameraAlert> {
+        val dir = alertsDir(context)
+        val files = dir.listFiles()?.filter { it.isFile }
+            ?.map { Triple(it.name, it.lastModified(), it.length()) }
+            ?: emptyList()
+        val alerts = CameraAlertsLogic.localPhoneAlerts(files)
+        // Fill clip durations from the files themselves (cheap,
+        // header-only) so tiles/API can show ▶ 0:12.
+        return alerts.map { a ->
+            if (!a.isVideo || a.durationSec != null) a
+            else a.copy(durationSec = probeDurationSec(File(dir, a.name)))
+        }
+    }
+
+    private val durationCache =
+        java.util.concurrent.ConcurrentHashMap<String, Double>()
+
+    private fun probeDurationSec(file: File): Double? {
+        val key = "${file.name}:${file.length()}:${file.lastModified()}"
+        durationCache[key]?.let { return it }
+        val probed = probeDurationSecUncached(file)
+        if (probed != null) {
+            if (durationCache.size > 128) durationCache.clear()
+            durationCache[key] = probed
+        }
+        return probed
+    }
+
+    private fun probeDurationSecUncached(file: File): Double? = try {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(
+                android.media.MediaMetadataRetriever
+                    .METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.takeIf { it > 0 }?.div(1000.0)
+        } finally {
+            try { retriever.release() } catch (e: Exception) { }
+        }
+    } catch (e: Exception) {
+        null
+    }
 
     /**
      * Arms motion alerts. Error string or null. The first open is
@@ -468,6 +678,7 @@ object SecurityCamera {
      */
     fun arm(context: Context, frontCamera: Boolean, sens: Sensitivity? = null): String? {
         appContext = context.applicationContext
+        loadCaptureMode(context)
         if (!CameraCapture.hasPermission(context)) {
             return "camera permission not granted yet — open CybermanWatch " +
                 "on the phone, Step 3 — Permissions, Grant camera access"
@@ -483,6 +694,11 @@ object SecurityCamera {
             val want = LiveFacingPolicy.sessionFront(
                 true, armedFront, live, liveFront)
             val facingChanged = sessionRunning && front != want
+            // Live-only session may lack the recorder surface the
+            // armed capture mode needs (same facing only; a borrowed
+            // other-facing live session fixes itself when live ends).
+            val recorderMismatch = sessionRunning && front == want &&
+                sessionHasRecorder != captureMode.includesVideo
             front = want
             armed = true
             gate.reset()
@@ -491,7 +707,7 @@ object SecurityCamera {
             prefs.cameraArmed = true
             prefs.cameraFront = frontCamera
             prefs.cameraSensitivity = sensitivity.name
-            if (facingChanged) stopSessionLocked()
+            if (facingChanged || recorderMismatch) stopSessionLocked()
         }
         val err = ensureSession(context)
         if (err != null) {
@@ -505,6 +721,8 @@ object SecurityCamera {
         synchronized(lock) {
             val wasArmed = armed
             armed = false
+            // Finalize/discard any clip in progress; never leak it.
+            stopRecordingLocked("disarmed")
             retryAttempt = 0
             nextRetryAtMs = 0
             gate.reset()
@@ -527,6 +745,7 @@ object SecurityCamera {
     /** Starts live view. A stale/dead session is force-restarted. */
     fun startLive(context: Context, frontCamera: Boolean): String? {
         appContext = context.applicationContext
+        loadCaptureMode(context)
         if (!CameraCapture.hasPermission(context)) {
             return "camera permission not granted yet — open CybermanWatch " +
                 "on the phone, Step 3 — Permissions, Grant camera access"
@@ -576,7 +795,10 @@ object SecurityCamera {
         val want = armedFront
         val needsSwitch = front != want
         front = want
-        if (needsSwitch) stopSessionLocked()
+        if (needsSwitch) {
+            stopRecordingLocked("live view ended")
+            stopSessionLocked()
+        }
         return needsSwitch
     }
 
@@ -595,6 +817,8 @@ object SecurityCamera {
         appContext = context.applicationContext
         val prefs = Prefs(context)
         sensitivity = Sensitivity.parse(prefs.cameraSensitivity)
+        captureMode = CaptureMode.parse(prefs.cameraCaptureMode)
+        captureModeLoaded = true
         if (!prefs.cameraArmed) return
         thread(name = "seccam-rearm", isDaemon = true) {
             val err = arm(context, prefs.cameraFront, sensitivity)
@@ -748,12 +972,18 @@ object SecurityCamera {
     private fun ensureSession(context: Context): String? {
         val gen: Int
         val wantFront: Boolean
+        // Recorder surface only when armed in a video mode, and not
+        // after a configure failure proved this phone can't do it
+        // (until Joseph changes mode/facing: note cleared then).
+        var wantRecorder: Boolean
         synchronized(lock) {
             if (sessionRunning) return null
             if (opening) return "camera is already opening"
             opening = true
             gen = ++generation
             wantFront = front
+            wantRecorder = armed && captureMode.includesVideo &&
+                videoUnavailableNote == null
         }
         fun fail(msg: String): String {
             synchronized(lock) {
@@ -820,6 +1050,53 @@ object SecurityCamera {
         val tex = SurfaceTexture(0).apply { setDefaultBufferSize(640, 480) }
         val preview = Surface(tex)
 
+        // Recorder surface (v2.1.8): persistent input surface, sized
+        // from the camera's MediaRecorder output sizes (<=640x480).
+        var recSurface: Surface? = null
+        var recWidth = 0
+        var recHeight = 0
+        var recFps = 30
+        if (wantRecorder) {
+            val recSizes = try {
+                map.getOutputSizes(MediaRecorder::class.java)
+                    ?.map { it.width to it.height }
+            } catch (e: Exception) { null }
+            val chosen = recSizes?.let {
+                VideoSizeChoice.choose(it, yuvSize.width, yuvSize.height)
+            }
+            if (chosen == null) {
+                wantRecorder = false
+                synchronized(lock) {
+                    videoUnavailableNote =
+                        "video unavailable on this phone: camera " +
+                            "reports no usable video size (<=640x480)"
+                    lastVideoNote = videoUnavailableNote
+                }
+            } else {
+                recWidth = chosen.first
+                recHeight = chosen.second
+                recFps = VideoSizeChoice.chooseFps(
+                    chars.get(
+                        CameraCharacteristics
+                            .CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                        ?.map { it.lower to it.upper }
+                        ?: emptyList())
+                recSurface = try {
+                    MediaCodec.createPersistentInputSurface()
+                } catch (e: Exception) {
+                    wantRecorder = false
+                    synchronized(lock) {
+                        videoUnavailableNote =
+                            "video unavailable on this phone: " +
+                                "couldn't create recorder surface " +
+                                "(${e.javaClass.simpleName})"
+                        lastVideoNote = videoUnavailableNote
+                    }
+                    null
+                }
+            }
+        }
+
         fun cleanupLocals(dev: CameraDevice?, sess: CameraCaptureSession?) {
             try { sess?.close() } catch (e: Exception) { }
             try { dev?.close() } catch (e: Exception) { }
@@ -827,6 +1104,7 @@ object SecurityCamera {
             try { jpeg.close() } catch (e: Exception) { }
             try { preview.release() } catch (e: Exception) { }
             try { tex.release() } catch (e: Exception) { }
+            try { recSurface?.release() } catch (e: Exception) { }
             ht.quitSafely()
         }
 
@@ -869,32 +1147,81 @@ object SecurityCamera {
             return fail(failure.get() ?: "camera didn't open")
         }
 
-        val configuredSession = AtomicReference<CameraCaptureSession?>(null)
-        val configured = CountDownLatch(1)
-        try {
-            @Suppress("DEPRECATION")
-            dev.createCaptureSession(
-                listOf(preview, yuv.surface, jpeg.surface),
-                object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(s: CameraCaptureSession) {
-                        configuredSession.set(s)
-                        configured.countDown()
-                    }
-                    override fun onConfigureFailed(s: CameraCaptureSession) {
-                        failure.set("capture session configure failed")
-                        configured.countDown()
-                    }
-                }, h)
-        } catch (e: Exception) {
+        fun configure(surfaces: List<Surface>):
+                Pair<CameraCaptureSession?, String?> {
+            val configuredSession =
+                AtomicReference<CameraCaptureSession?>(null)
+            val configureError = AtomicReference<String?>(null)
+            val configured = CountDownLatch(1)
+            try {
+                @Suppress("DEPRECATION")
+                dev.createCaptureSession(
+                    surfaces,
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(s: CameraCaptureSession) {
+                            configuredSession.set(s)
+                            configured.countDown()
+                        }
+                        override fun onConfigureFailed(
+                            s: CameraCaptureSession) {
+                            configureError.set(
+                                "capture session configure failed")
+                            configured.countDown()
+                        }
+                    }, h)
+            } catch (e: Exception) {
+                return null to ("couldn't create capture session " +
+                    "(${e.javaClass.simpleName}: ${e.message})")
+            }
+            if (!configured.await(5, TimeUnit.SECONDS)) {
+                return null to "camera session failed (timeout after 5s)"
+            }
+            val s = configuredSession.get()
+            return s to if (s == null) {
+                configureError.get() ?: "capture session configure failed"
+            } else null
+        }
+
+        var sess: CameraCaptureSession?
+        var configureErr: String?
+        if (wantRecorder && recSurface != null) {
+            val (s, err) = configure(
+                listOf(preview, yuv.surface, jpeg.surface, recSurface))
+            sess = s; configureErr = err
+            if (sess == null) {
+                // Fallback: this phone can't run preview+YUV+JPEG+
+                // recorder together. Motion/live/snapshot must keep
+                // working — retry the session without the recorder
+                // and say so honestly instead of failing to arm.
+                synchronized(lock) {
+                    videoUnavailableNote =
+                        "video unavailable on this phone: " +
+                            (configureErr ?: "session configure failed") +
+                            " with the recorder surface; motion " +
+                            "photos still work"
+                    lastVideoNote = videoUnavailableNote
+                    lastError = videoUnavailableNote
+                }
+                android.util.Log.w("CybermanWatch",
+                    "security camera: recorder session failed, " +
+                        "falling back without video")
+                try { recSurface.release() } catch (e: Exception) { }
+                recSurface = null
+                wantRecorder = false
+                val (s2, err2) = configure(
+                    listOf(preview, yuv.surface, jpeg.surface))
+                sess = s2; configureErr = err2
+            }
+        } else {
+            val (s, err) = configure(
+                listOf(preview, yuv.surface, jpeg.surface))
+            sess = s; configureErr = err
+        }
+        if (sess == null) {
             cleanupLocals(dev, null)
-            return fail("couldn't create capture session " +
-                "(${e.javaClass.simpleName}: ${e.message})")
+            return fail(failure.get() ?: configureErr
+                ?: "camera session failed")
         }
-        if (!configured.await(5, TimeUnit.SECONDS) || configuredSession.get() == null) {
-            cleanupLocals(dev, configuredSession.get())
-            return fail(failure.get() ?: "camera session failed (timeout after 5s)")
-        }
-        val sess = configuredSession.get()!!
 
         // Publish under lock only if still wanted/current.
         synchronized(lock) {
@@ -911,6 +1238,11 @@ object SecurityCamera {
             jpegReader = jpeg
             previewTexture = tex
             previewSurface = preview
+            recorderSurface = recSurface
+            videoWidth = recWidth
+            videoHeight = recHeight
+            videoFps = recFps
+            sessionHasRecorder = recSurface != null
             sensorOrientation = orientation
             frameWidth = yuvSize.width
             frameHeight = yuvSize.height
@@ -919,18 +1251,10 @@ object SecurityCamera {
             opening = false
         }
         return try {
-            val request = dev.createCaptureRequest(
-                CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(preview)
-                addTarget(yuv.surface)
-                set(CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                set(CaptureRequest.CONTROL_AE_MODE,
-                    CaptureRequest.CONTROL_AE_MODE_ON)
-            }.build()
-            sess.setRepeatingRequest(request, null, h)
             synchronized(lock) {
-                if (gen == generation) {
+                if (gen == generation && session === sess) {
+                    // Recorder target joins only while recording.
+                    applyRepeatingRequestLocked(includeRecorder = false)
                     sessionRunning = true
                     prevGrid = null
                     gate.reset()
@@ -939,7 +1263,10 @@ object SecurityCamera {
             }
             ensureWatchdog()
             android.util.Log.i("CybermanWatch",
-                "security camera session running (${if (wantFront) "front" else "back"})")
+                "security camera session running " +
+                    "(${if (wantFront) "front" else "back"}" +
+                    if (sessionHasRecorder) ", video ${videoWidth}x$videoHeight" else "" +
+                    ")")
             null
         } catch (e: Exception) {
             synchronized(lock) { if (gen == generation) stopSessionLocked() }
@@ -971,6 +1298,10 @@ object SecurityCamera {
 
     /** Caller holds [lock]. */
     private fun cleanupLocked() {
+        // Finalize/discard a clip before tearing the session down;
+        // the recorder must never outlive its surface.
+        stopRecordingLocked("camera session ended",
+            resetRequest = false)
         try { session?.close() } catch (e: Exception) { }
         session = null
         try { device?.close() } catch (e: Exception) { }
@@ -983,6 +1314,11 @@ object SecurityCamera {
         previewSurface = null
         try { previewTexture?.release() } catch (e: Exception) { }
         previewTexture = null
+        try { recorderSurface?.release() } catch (e: Exception) { }
+        recorderSurface = null
+        sessionHasRecorder = false
+        videoWidth = 0
+        videoHeight = 0
         thread?.quitSafely()
         thread = null
         handler = null
@@ -1041,26 +1377,273 @@ object SecurityCamera {
         }
     }
 
+    // ------------------------------------------------------------ recording
+
+    /**
+     * Repeating preview request; the recorder surface is a target
+     * only while a clip is recording, so idle armed frames don't
+     * feed the encoder. Caller holds [lock].
+     */
+    private fun applyRepeatingRequestLocked(includeRecorder: Boolean) {
+        val dev = device ?: return
+        val sess = session ?: return
+        val preview = previewSurface ?: return
+        val yuv = yuvReader ?: return
+        val request = dev.createCaptureRequest(
+            if (includeRecorder) CameraDevice.TEMPLATE_RECORD
+            else CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(preview)
+            addTarget(yuv.surface)
+            if (includeRecorder) recorderSurface?.let { addTarget(it) }
+            set(CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            set(CaptureRequest.CONTROL_AE_MODE,
+                CaptureRequest.CONTROL_AE_MODE_ON)
+        }.build()
+        sess.setRepeatingRequest(request, null, handler)
+    }
+
+    /**
+     * Starts a ~12s no-audio clip for motion stamp [stamp]. Returns
+     * an honest note fragment. All failures are contained: motion
+     * photo/buzz already happened or proceed regardless.
+     */
+    private fun startRecording(stamp: String): String {
+        val context = appContext ?: return "clip not recorded (no context)"
+        synchronized(lock) {
+            if (recording) return "already recording a clip"
+            val surface = recorderSurface
+            if (!sessionRunning || surface == null || !sessionHasRecorder) {
+                val note = videoUnavailableNote
+                    ?: "video unavailable on this phone: recorder " +
+                        "surface isn't in the camera session"
+                lastVideoNote = note
+                return note
+            }
+            val file = File(alertsDir(context),
+                "cyberman-motion-$stamp.mp4")
+            var recorder: MediaRecorder? = null
+            return try {
+                @Suppress("DEPRECATION")
+                recorder = MediaRecorder()
+                recorder.apply {
+                    // No audio source, ever: no mic permission needed
+                    // and none is requested.
+                    setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setOutputFile(file.absolutePath)
+                    setVideoEncodingBitRate(1_500_000)
+                    setVideoFrameRate(videoFps)
+                    setVideoSize(videoWidth, videoHeight)
+                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                    setOrientationHint(VideoSizeChoice.orientationHint(
+                        sensorOrientation, front))
+                    setInputSurface(surface)
+                    prepare()
+                }
+                // Feed the recorder first, then start it, so the
+                // first frames aren't lost to a black lead-in.
+                applyRepeatingRequestLocked(includeRecorder = true)
+                recorder.start()
+                activeRecorder = recorder
+                recordingFile = file
+                recordingStamp = stamp
+                recordingStartedAtMs = System.currentTimeMillis()
+                recording = true
+                lastVideoNote = "● Recording 12s clip " +
+                    "cyberman-motion-$stamp.mp4…"
+                clipStopThread = thread(
+                    name = "seccam-clip-stop", isDaemon = true) {
+                    try { Thread.sleep(CLIP_MS) }
+                    catch (e: InterruptedException) { }
+                    synchronized(lock) {
+                        if (recording && recordingStamp == stamp) {
+                            stopRecordingLocked("clip complete")
+                        }
+                    }
+                }
+                "recording a 12s clip"
+            } catch (e: Exception) {
+                try { recorder?.release() } catch (x: Exception) { }
+                try { file.delete() } catch (x: Exception) { }
+                try {
+                    applyRepeatingRequestLocked(includeRecorder = false)
+                } catch (x: Exception) { }
+                val note = "video unavailable on this phone: " +
+                    "recorder failed to start " +
+                    "(${e.javaClass.simpleName}: ${e.message})"
+                lastVideoNote = note
+                lastError = note
+                android.util.Log.w("CybermanWatch",
+                    "security camera clip start failed", e)
+                note
+            }
+        }
+    }
+
+    /**
+     * Stops/finalizes the active clip. Caller holds [lock].
+     * Partial clips >= ~2s are kept; shorter ones are discarded
+     * with a note. Kept clips get retention + a best-effort
+     * CybermanServer upload on a background thread (never blocks
+     * the alert path or the caller).
+     */
+    private fun stopRecordingLocked(reason: String,
+                                    resetRequest: Boolean = true) {
+        val recorder = activeRecorder ?: run {
+            recording = false
+            return
+        }
+        val file = recordingFile
+        val elapsed = System.currentTimeMillis() - recordingStartedAtMs
+        activeRecorder = null
+        recordingFile = null
+        recordingStamp = null
+        recording = false
+        clipStopThread?.interrupt()
+        clipStopThread = null
+        var stopError: String? = null
+        try {
+            recorder.stop()
+        } catch (e: Exception) {
+            // stop() throws when no valid frames were recorded.
+            stopError = "${e.javaClass.simpleName}: ${e.message}"
+        }
+        try { recorder.release() } catch (e: Exception) { }
+        if (resetRequest && sessionRunning) {
+            try {
+                applyRepeatingRequestLocked(includeRecorder = false)
+            } catch (e: Exception) {
+                android.util.Log.w("CybermanWatch",
+                    "security camera request reset failed", e)
+            }
+        }
+        val keep = stopError == null && file != null &&
+            file.exists() && file.length() > 0 && elapsed >= MIN_CLIP_MS
+        if (!keep) {
+            try { file?.delete() } catch (e: Exception) { }
+            lastVideoNote = "Clip discarded ($reason" +
+                (if (elapsed < MIN_CLIP_MS)
+                    ", only ${elapsed / 1000}s recorded" else "") +
+                (stopError?.let { "; recorder stop failed: $it" } ?: "") +
+                ")"
+            android.util.Log.w("CybermanWatch",
+                "security camera clip discarded: $lastVideoNote")
+            return
+        }
+        val kept = file!!
+        val secs = (elapsed + 500) / 1000
+        lastVideoNote = "Last clip: ${kept.name} (${secs}s, " +
+            "${ServerFormat.humanSize(kept.length())}) saved on phone"
+        android.util.Log.i("CybermanWatch",
+            "security camera clip saved ${kept.name} " +
+                "(${kept.length()} bytes, $reason)")
+        val context = appContext ?: return
+        thread(name = "seccam-clip-upload", isDaemon = true) {
+            applyRetention(context)
+            uploadClipBestEffort(context, kept)
+        }
+    }
+
+    /** Newest 50 clips kept; older mp4 + its -thumb deleted. */
+    private fun applyRetention(context: Context) {
+        try {
+            val dir = alertsDir(context)
+            val names = dir.listFiles()?.filter { it.isFile }
+                ?.map { it.name } ?: return
+            for (name in CameraAlertsLogic.retentionDeletions(names)) {
+                try { File(dir, name).delete() } catch (e: Exception) { }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("CybermanWatch",
+                "security camera retention failed", e)
+        }
+    }
+
+    private fun uploadClipBestEffort(context: Context, file: File) {
+        val prefs = Prefs(context)
+        val bytes = try {
+            file.readBytes()
+        } catch (e: Exception) {
+            lastVideoNote = "Last clip ${file.name} saved on phone; " +
+                "couldn't read it for CybermanServer upload"
+            return
+        }
+        val saved = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+            .uploadFile(file.name, bytes, "video/mp4",
+                readTimeoutMs = 60_000)
+        lastVideoNote = if (saved != null) {
+            "Last clip: ${file.name} saved on phone + " +
+                "CybermanServer /files/$saved"
+        } else {
+            "Last clip: ${file.name} saved on phone; couldn't " +
+                "upload to CybermanServer " +
+                "(${prefs.serverHost}:${prefs.serverPort})"
+        }
+    }
+
+    /** Saves alert bytes into the local alerts dir; file or null. */
+    private fun saveLocalAlert(context: Context, name: String,
+                               bytes: ByteArray): File? = try {
+        val file = File(alertsDir(context), name)
+        FileOutputStream(file).use { it.write(bytes) }
+        file
+    } catch (e: Exception) {
+        android.util.Log.w("CybermanWatch",
+            "security camera local save failed for $name", e)
+        null
+    }
+
     private fun sendAlert(atMs: Long) {
         val context = appContext ?: return
         val prefs = Prefs(context)
+        val mode = captureMode
+        // Snapshot immediately in every mode: in Video mode it is
+        // only the Telegram/watch thumbnail (+ local -thumb.jpg).
         val jpeg = snapshotJpeg() ?: frameJpeg()
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
             .format(Date(atMs))
-        val filename = "cyberman-motion-$stamp.jpg"
-        // Upload first (fast LAN) so the caption can say where it saved.
-        var savedNote = "snapshot not saved (no image)"
-        if (jpeg != null) {
-            val saved = CybermanServerClient(prefs.serverHost, prefs.serverPort)
-                .uploadSnapshot(filename, jpeg)
-            savedNote = if (saved != null) {
-                "saved to CybermanServer /files/$saved"
-            } else {
-                "couldn't save to CybermanServer " +
-                    "(${prefs.serverHost}:${prefs.serverPort})"
-            }
+        val photoName = "cyberman-motion-$stamp.jpg"
+        val notes = mutableListOf<String>()
+
+        if (mode.includesVideo) {
+            // Start the clip before any upload/Telegram work so the
+            // 12s window covers the motion, not the network.
+            notes += startRecording(stamp)
         }
-        lastAlertNote = "Last alert ${SecurityCameraStatus.timeLabel(atMs)}: $savedNote"
+        if (jpeg != null) {
+            when {
+                mode.includesPhoto -> {
+                    val local = saveLocalAlert(context, photoName, jpeg)
+                    if (local != null) notes += "photo saved on phone"
+                    // Server upload as before (photo modes only).
+                    val saved = CybermanServerClient(
+                        prefs.serverHost, prefs.serverPort)
+                        .uploadSnapshot(photoName, jpeg)
+                    notes += if (saved != null) {
+                        "saved to CybermanServer /files/$saved"
+                    } else {
+                        "couldn't save to CybermanServer " +
+                            "(${prefs.serverHost}:${prefs.serverPort})"
+                    }
+                }
+                else -> {
+                    // Video only: thumbnail for the tile, no photo
+                    // saved or uploaded as an alert.
+                    val thumb = saveLocalAlert(context,
+                        "cyberman-motion-$stamp-thumb.jpg", jpeg)
+                    if (thumb != null) {
+                        notes += "thumbnail saved on phone " +
+                            "(no photo in Video mode)"
+                    }
+                }
+            }
+        } else {
+            notes += "snapshot not saved (no image)"
+        }
+        val savedNote = notes.joinToString("; ")
+        lastAlertNote = "Last alert " +
+            "${SecurityCameraStatus.timeLabel(atMs)}: $savedNote"
         val caption = "🚨 Motion detected — " +
             "${if (armedFront) "front" else "rear"} camera, " +
             "${SecurityCameraStatus.timeLabel(atMs)}\n$savedNote"

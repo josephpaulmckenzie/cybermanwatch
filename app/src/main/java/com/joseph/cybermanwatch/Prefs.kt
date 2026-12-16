@@ -278,6 +278,17 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_CAMERA_SENSITIVITY, "MEDIUM") ?: "MEDIUM"
         set(value) = sp.edit().putString(KEY_CAMERA_SENSITIVITY, value).apply()
 
+    /**
+     * Phone camera capture mode wire value (v2.1.8):
+     * "photo" | "photo_video" | "video". Default photo_video.
+     * The Mac camera's mode lives on the Mac (LAN), not here.
+     */
+    var cameraCaptureMode: String
+        get() = sp.getString(KEY_CAMERA_CAPTURE_MODE, "photo_video")
+            ?: "photo_video"
+        set(value) = sp.edit()
+            .putString(KEY_CAMERA_CAPTURE_MODE, value).apply()
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -373,6 +384,7 @@ class Prefs(context: Context) {
         private const val KEY_CAMERA_ARMED = "security_camera_armed"
         private const val KEY_CAMERA_FRONT = "security_camera_front"
         private const val KEY_CAMERA_SENSITIVITY = "security_camera_sensitivity"
+        private const val KEY_CAMERA_CAPTURE_MODE = "security_camera_capture_mode"
         const val DEFAULT_SERVER_HOST = "192.168.254.82"
     }
 }

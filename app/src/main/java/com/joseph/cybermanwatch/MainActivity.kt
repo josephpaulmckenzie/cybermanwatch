@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     private lateinit var serverStatusLabel: TextView
     private lateinit var cameraStatusLabel: TextView
     private val cameraSensBtns = mutableMapOf<Sensitivity, Button>()
+    private val cameraCaptureBtns = mutableMapOf<CaptureMode, Button>()
     private lateinit var bridgePill: TextView
     private lateinit var accessPill: TextView
     private val pairing = PairingManager()
@@ -708,7 +709,8 @@ class MainActivity : Activity() {
             addView(bodyText(
                 "Turn this phone into a security camera. Armed, it " +
                     "watches for motion and buzzes your watch with a " +
-                    "snapshot (max 1 alert/min), saving snapshots to " +
+                    "snapshot (max 1 alert/min), saving the photo " +
+                    "and/or 12s clip on this phone and to " +
                     "CybermanServer /files/. Command Center on your Mac " +
                     "can also arm it and watch live. From the wrist: " +
                     "'camera arm', 'camera arm front', 'camera off', " +
@@ -741,6 +743,22 @@ class MainActivity : Activity() {
                 addView(b)
             }
             updateCameraSensButtons()
+            addView(bodyText(
+                "Capture on motion (applies immediately). Video " +
+                    "only: your watch still gets a thumbnail buzz, " +
+                    "but no photo is saved — just a 12s clip (no audio)."))
+            for (mode in CaptureMode.OPTIONS) {
+                val b = secondaryButton("Capture: ${mode.label}") {
+                    SecurityCamera.setCaptureMode(
+                        this@MainActivity, mode)
+                    toast(DashboardLogic.captureDescription(
+                        "Phone camera", mode.wire))
+                    refreshStatus()
+                }
+                cameraCaptureBtns[mode] = b
+                addView(b)
+            }
+            updateCameraCaptureButtons()
         })
 
         // ---- Talk to Spark --------------------------------------------
@@ -1133,6 +1151,24 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Highlight the current capture mode in Settings (v2.1.8),
+     *  synced with the dashboard via prefs. */
+    private fun updateCameraCaptureButtons() {
+        val current = CaptureMode.parse(prefs.cameraCaptureMode)
+        for ((mode, b) in cameraCaptureBtns) {
+            val selected = mode == current
+            b.setTypeface(b.typeface,
+                if (selected) Typeface.BOLD else Typeface.NORMAL)
+            b.setTextColor(if (selected) onAccent else silver)
+            b.background = RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#332CE8D5")),
+                rounded(
+                    if (selected) accent
+                    else Color.parseColor("#1B2632"),
+                    14, if (selected) null else cardBorder), null)
+        }
+    }
+
     private fun refreshStatus() {
         val listenerOk = BridgeNotificationListener.instance != null
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -1206,6 +1242,7 @@ class MainActivity : Activity() {
             cameraStatusLabel.text = SecurityCamera.status().format()
         }
         updateCameraSensButtons()
+        updateCameraCaptureButtons()
         if (::apiStatusLabel.isInitialized) {
             apiStatusLabel.text = buildString {
                 append("Phone IP: ")

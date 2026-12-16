@@ -237,4 +237,38 @@ class PhoneApiTest {
             (choice as MenuChoice.Action).commandText)
         assertTrue(BotCommands.list.any { it.first == "server" })
     }
+
+    @Test fun cameraCaptureModeRoutePostOnlyAndArgStrict() {
+        assertEquals(ApiRoute.CAMERA_CAPTURE_MODE,
+            ApiRoutes.resolve("POST", "/api/camera/capture-mode"))
+        assertNull(ApiRoutes.resolve("GET",
+            "/api/camera/capture-mode"))
+        assertNull(ApiRoutes.resolve("POST",
+            "/api/camera/capture-modeX"))
+        assertEquals(CaptureMode.PHOTO, ApiRoutes.captureModeArg(
+            mapOf("captureMode" to "photo")))
+        assertEquals(CaptureMode.PHOTO_VIDEO,
+            ApiRoutes.captureModeArg(
+                mapOf("captureMode" to "photo_video")))
+        assertEquals(CaptureMode.VIDEO, ApiRoutes.captureModeArg(
+            mapOf("captureMode" to " Video ")))
+        // Bogus/missing -> null so the handler 400s, never a
+        // silent default.
+        assertNull(ApiRoutes.captureModeArg(
+            mapOf("captureMode" to "bogus")))
+        assertNull(ApiRoutes.captureModeArg(emptyMap()))
+        assertNull(ApiRoutes.captureModeArg(
+            mapOf("captureMode" to 42)))
+    }
+
+    @Test fun cameraAlertsRoutes() {
+        assertEquals(ApiRoute.CAMERA_ALERTS,
+            ApiRoutes.resolve("GET", "/api/camera/alerts"))
+        assertEquals(ApiRoute.CAMERA_ALERTS,
+            ApiRoutes.resolve("POST", "/api/camera/alerts"))
+        assertEquals(ApiRoute.CAMERA_ALERT,
+            ApiRoutes.resolve("GET", "/api/camera/alert"))
+        assertNull(ApiRoutes.resolve("DELETE", "/api/camera/alert"))
+        assertNull(ApiRoutes.resolve("GET", "/api/camera/alertsX"))
+    }
 }

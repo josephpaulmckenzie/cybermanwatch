@@ -142,6 +142,7 @@ enum class ApiRoute {
     TEXTS, TEXTS_THREAD, TEXTS_SEND, CLIPBOARD, CLIPS, SPARK, SPARK_REPLY,
     CAMERA_ARM, CAMERA_DISARM, CAMERA_START, CAMERA_STOP,
     CAMERA_FRAME, CAMERA_STATUS, CAMERA_SENSITIVITY, NOTIFY,
+    CAMERA_CAPTURE_MODE, CAMERA_ALERTS, CAMERA_ALERT,
     MUSIC_NOWPLAYING
 }
 
@@ -182,6 +183,13 @@ object ApiRoutes {
             // v2.1.7: standalone sensitivity (no re-arm needed).
             "/api/camera/sensitivity" ->
                 if (write) ApiRoute.CAMERA_SENSITIVITY else null
+            // v2.1.8: capture mode + phone-local alert list/file.
+            "/api/camera/capture-mode" ->
+                if (write) ApiRoute.CAMERA_CAPTURE_MODE else null
+            "/api/camera/alerts" ->
+                if (read) ApiRoute.CAMERA_ALERTS else null
+            "/api/camera/alert" ->
+                if (read) ApiRoute.CAMERA_ALERT else null
             // Mac-camera alert -> paired Telegram chat (watch buzz).
             "/api/notify" -> if (write) ApiRoute.NOTIFY else null
             "/api/music/nowplaying" ->
@@ -213,6 +221,14 @@ object ApiRoutes {
      */
     fun sensitivityArg(body: Map<String, Any?>): Sensitivity? =
         Sensitivity.parseStrict(body["sensitivity"].asStr())
+
+    /**
+     * Strict capture mode from an API body (v2.1.8): only
+     * photo/photo_video/video pass; missing or bogus -> null so
+     * the handler 400s instead of silently defaulting.
+     */
+    fun captureModeArg(body: Map<String, Any?>): CaptureMode? =
+        CaptureMode.parseStrict(body["captureMode"].asStr())
 
     /** Maps a lights body to the proven watch-command argument. */
     fun lightsArg(body: Map<String, Any?>): String? {
@@ -288,7 +304,9 @@ object ApiRoutes {
 data class ApiResponse(
     val code: Int,
     val contentType: String,
-    val body: ByteArray
+    val body: ByteArray,
+    /** Extra response headers (e.g. Content-Range for 206). */
+    val extraHeaders: Map<String, String> = emptyMap()
 ) {
     companion object {
         fun json(code: Int, value: Map<String, Any?>): ApiResponse =
@@ -316,7 +334,8 @@ object PhoneApiDispatch {
         method: String,
         path: String,
         query: Map<String, String>,
-        body: Map<String, Any?>
+        body: Map<String, Any?>,
+        rangeHeader: String? = null
     ): ApiResponse {
         val route = ApiRoutes.resolve(method, path)
             ?: return ApiResponse.error(404, "no such endpoint: $method $path")
@@ -353,6 +372,15 @@ object PhoneApiDispatch {
                 ApiRoute.CAMERA_STATUS -> cameraStatusResponse()
                 ApiRoute.CAMERA_SENSITIVITY ->
                     cameraSensitivity(context, body)
+                ApiRoute.CAMERA_CAPTURE_MODE ->
+                    cameraCaptureMode(context, body)
+                ApiRoute.CAMERA_ALERTS -> ApiResponse.json(200,
+                    linkedMapOf<String, Any?>(
+                        "ok" to true,
+                        "alerts" to CameraAlertsLogic.alertWireMaps(
+                            SecurityCamera.localAlerts(context))))
+                ApiRoute.CAMERA_ALERT ->
+                    cameraAlertFile(context, query, body, rangeHeader)
                 ApiRoute.NOTIFY -> notify(context, body)
                 ApiRoute.MUSIC_NOWPLAYING -> ApiResponse.json(200,
                     linkedMapOf<String, Any?>(
@@ -676,6 +704,9 @@ object PhoneApiDispatch {
             "armedFacing" to if (s.armedFront) "front" else "rear",
             "motionPaused" to s.motionPaused,
             "sensitivity" to s.sensitivity.name.lowercase(),
+            "captureMode" to s.captureMode.wire,
+            "recording" to s.recording,
+            "lastVideoNote" to s.lastVideoNote,
             "sessionRunning" to s.sessionRunning,
             "arming" to s.arming,
             "lastFrameAtMs" to s.lastFrameAtMs,
@@ -717,6 +748,87 @@ object PhoneApiDispatch {
                 "sensitivity must be \"low\", \"medium\", or \"high\"")
         SecurityCamera.setSensitivity(context, sens)
         return cameraStatusResponse()
+    }
+
+    /**
+     * POST /api/camera/capture-mode
+     * {"captureMode":"photo"|"photo_video"|"video"} (v2.1.8):
+     * applies live + persists via SecurityCamera.setCaptureMode,
+     * armed or not. Invalid or missing value -> 400.
+     */
+    private fun cameraCaptureMode(
+        context: Context, body: Map<String, Any?>
+    ): ApiResponse {
+        val mode = ApiRoutes.captureModeArg(body)
+            ?: return ApiResponse.error(400,
+                "captureMode must be \"photo\", \"photo_video\", " +
+                    "or \"video\"")
+        SecurityCamera.setCaptureMode(context, mode)
+        return cameraStatusResponse()
+    }
+
+    /**
+     * GET /api/camera/alert?name=cyberman-motion-...jpg|.mp4
+     * (v2.1.8): raw bytes of one phone-local alert file (a paired
+     * jpg / -thumb.jpg name is allowed so CC can fetch thumbnails).
+     * Strict basename validation, size caps (jpg 8MB, mp4 32MB),
+     * Range support (206) so CC can proxy/seek video.
+     */
+    private fun cameraAlertFile(
+        context: Context,
+        query: Map<String, String>,
+        body: Map<String, Any?>,
+        rangeHeader: String?
+    ): ApiResponse {
+        val rawName = query["name"] ?: body["name"].asStr()
+        val name = CameraAlertsLogic.validLocalAlertName(rawName)
+            ?: return ApiResponse.error(400,
+                "name must be a cyberman-motion-*.jpg or .mp4 file name")
+        val dir = SecurityCamera.alertsDir(context)
+        val file = java.io.File(dir, name)
+        // Belt and braces: resolved path must stay in the alerts dir.
+        val canonicalDir = dir.canonicalPath
+        if (!file.canonicalPath.startsWith(canonicalDir + java.io.File.separator)) {
+            return ApiResponse.error(400, "invalid alert name")
+        }
+        if (!file.isFile) {
+            return ApiResponse.error(404, "no such alert file: $name")
+        }
+        val total = file.length()
+        val cap = CameraAlertsLogic.localAlertCapBytes(name)
+        if (total > cap) {
+            return ApiResponse.error(413,
+                "alert file too large (${total} bytes, cap $cap)")
+        }
+        val contentType = if (CameraAlertsLogic.isVideoName(name)) {
+            "video/mp4"
+        } else "image/jpeg"
+        if (CameraAlertsLogic.rangeUnsatisfiable(rangeHeader, total)) {
+            return ApiResponse(416, "application/json",
+                MiniJson.stringify(linkedMapOf<String, Any?>(
+                    "ok" to false,
+                    "error" to "range not satisfiable"))
+                    .toByteArray(Charsets.UTF_8),
+                mapOf("Content-Range" to "bytes */$total",
+                    "Accept-Ranges" to "bytes"))
+        }
+        val range = CameraAlertsLogic.parseRange(rangeHeader, total)
+        val start = range?.first ?: 0L
+        val end = range?.second ?: (total - 1)
+        val length = if (total == 0L) 0 else (end - start + 1).toInt()
+        val bytes = ByteArray(length)
+        if (length > 0) {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                raf.readFully(bytes)
+            }
+        }
+        val headers = mutableMapOf("Accept-Ranges" to "bytes")
+        if (range != null) {
+            headers["Content-Range"] = "bytes $start-$end/$total"
+        }
+        return ApiResponse(
+            if (range != null) 206 else 200, contentType, bytes, headers)
     }
 
     private fun cameraDisarm(context: Context): ApiResponse {
@@ -1051,7 +1163,8 @@ object PhoneApi {
             limiter.recordSuccess()
 
             val response = PhoneApiDispatch.dispatch(
-                context, handler, method, path, query, body)
+                context, handler, method, path, query, body,
+                rangeHeader = headers["range"])
             writeResponse(client, response)
         } catch (e: Exception) {
             android.util.Log.w("CybermanWatch", "phone API request failed", e)
@@ -1102,11 +1215,16 @@ object PhoneApi {
     }
 
     private fun writeResponse(client: Socket, response: ApiResponse) {
-        val head = "HTTP/1.1 ${response.code} ${reason(response.code)}\r\n" +
-            "Content-Type: ${response.contentType}\r\n" +
-            "Content-Length: ${response.body.size}\r\n" +
-            "Cache-Control: no-store\r\n" +
-            "Connection: close\r\n\r\n"
+        val head = buildString {
+            append("HTTP/1.1 ${response.code} ${reason(response.code)}\r\n")
+            append("Content-Type: ${response.contentType}\r\n")
+            append("Content-Length: ${response.body.size}\r\n")
+            for ((k, v) in response.extraHeaders) {
+                append("$k: $v\r\n")
+            }
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
         val out = client.getOutputStream()
         out.write(head.toByteArray(Charsets.ISO_8859_1))
         out.write(response.body)
@@ -1115,10 +1233,13 @@ object PhoneApi {
 
     private fun reason(code: Int): String = when (code) {
         200 -> "OK"
+        206 -> "Partial Content"
         400 -> "Bad Request"
         401 -> "Unauthorized"
         404 -> "Not Found"
+        409 -> "Conflict"
         413 -> "Payload Too Large"
+        416 -> "Range Not Satisfiable"
         429 -> "Too Many Requests"
         500 -> "Internal Server Error"
         else -> "Status"

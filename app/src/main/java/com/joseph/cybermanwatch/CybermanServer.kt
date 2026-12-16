@@ -212,27 +212,43 @@ class CybermanServerClient(
      * (server renames on collision, never overwrites), or null when
      * unreachable/rejected. Best-effort: callers report honestly.
      */
-    fun uploadSnapshot(filename: String, jpeg: ByteArray): String? {
+    fun uploadSnapshot(filename: String, jpeg: ByteArray): String? =
+        uploadFile(filename, jpeg, "image/jpeg", readTimeoutMs = 15_000)
+
+    /**
+     * Uploads any alert file (JPEG snapshot or MP4 clip, v2.1.8) to
+     * /files/upload. Clips get a longer read timeout; callers run
+     * this off the alert path so a slow server never delays the buzz.
+     */
+    fun uploadFile(filename: String, bytes: ByteArray,
+                   contentType: String,
+                   readTimeoutMs: Int = 60_000): String? {
         val boundary = "----CybermanWatch" + System.nanoTime()
+        val head = ("--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; " +
+            "filename=\"$filename\"\r\n" +
+            "Content-Type: $contentType\r\n\r\n")
+            .toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("http://$hostPort/files/upload").openConnection()
                 as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 3_000
-                readTimeout = 15_000
+                readTimeout = readTimeoutMs
                 doOutput = true
+                // Exact length: streaming avoids buffering a whole
+                // clip in memory again; wrong length would corrupt it.
+                setFixedLengthStreamingMode(
+                    head.size + bytes.size + tail.size)
                 setRequestProperty(
                     "Content-Type", "multipart/form-data; boundary=$boundary")
             }
             conn.outputStream.use { out ->
-                out.write(("--$boundary\r\n" +
-                    "Content-Disposition: form-data; name=\"file\"; " +
-                    "filename=\"$filename\"\r\n" +
-                    "Content-Type: image/jpeg\r\n\r\n")
-                    .toByteArray(Charsets.UTF_8))
-                out.write(jpeg)
-                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                out.write(head)
+                out.write(bytes)
+                out.write(tail)
             }
             if (conn.responseCode !in 200..299) return null
             val html = conn.inputStream.bufferedReader(Charsets.UTF_8)
