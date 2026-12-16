@@ -5,7 +5,8 @@ package com.joseph.cybermanwatch
 enum class Command {
     PAUSE, PLAY, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
-    DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK, UNKNOWN
+    DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
+    CLIP, PHOTO, BATTERY, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -85,6 +86,13 @@ object CommandParser {
             // Mac: verb normalized in MacControl.parse; say/open payload verbatim.
             "mac" -> ParsedCommand(Command.MAC, DictationText.freeText(rest))
             "spark" -> ParsedCommand(Command.SPARK, DictationText.freeText(rest))
+            // Clipboard: payload is free text, punctuation/case preserved.
+            "clip", "clipboard" ->
+                ParsedCommand(Command.CLIP, DictationText.freeText(rest))
+            // Camera: structured arg ("front." -> "front").
+            "photo", "camera", "snap", "picture" ->
+                ParsedCommand(Command.PHOTO, DictationText.structuredArg(rest))
+            "battery" -> ParsedCommand(Command.BATTERY)
             "ask" -> ParsedCommand(Command.SPARK, askSparkMessage(rest))
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
@@ -229,7 +237,9 @@ object Menu {
             nav("📱 Phone", MenuScreen.PHONE),
             act("📊 Status", screen, "status"),
             nav("🖥 Mac", MenuScreen.MAC),
-            act("✨ Spark", screen, "spark")
+            act("✨ Spark", screen, "spark"),
+            act("📷 Photo", screen, "photo"),
+            act("🔋 Battery", screen, "battery")
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -267,6 +277,8 @@ object Menu {
             act("🌙 DND on", screen, "dnd on"),
             act("☀️ DND off", screen, "dnd off"),
             act("🧹 Dismiss", screen, "dismiss"),
+            act("📷 Photo", screen, "photo"),
+            act("🔋 Battery", screen, "battery"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
         MenuScreen.MAC -> listOf(
@@ -276,6 +288,7 @@ object Menu {
             act("⏰ Wake", screen, "mac wake"),
             act("📸 Screenshot", screen, "mac screenshot"),
             act("🗣 Say hi", screen, "mac say Hello from the watch"),
+            act("📋 Clipboard", screen, "mac clipboard"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
     }
@@ -353,6 +366,9 @@ object BotCommands {
         "phone" to "Phone menu",
         "mac" to "Mac menu / mac status, lock, screenshot...",
         "spark" to "Ask Spark (spark <message>)",
+        "photo" to "Snap phone camera photo to watch",
+        "battery" to "Phone + Mac battery",
+        "clip" to "Put text on phone clipboard",
         "status" to "Bridge status",
         "help" to "All commands"
     )

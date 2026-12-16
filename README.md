@@ -54,6 +54,16 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.6.0:** just install it over 1.5.1 — same signing
+> key, no uninstall, all settings and your pairing carry over. New:
+> clipboard from the wrist (`mac clipboard` reads your Mac clipboard,
+> `mac clip <text>` sets it, `clip <text>` sets your phone clipboard),
+> phone camera (`photo` / `photo front` — grant camera access once in
+> Step 3 — Permissions; the camera only fires on your explicit command
+> from the paired chat), and a battery guardian (`battery` reports
+> phone + Mac charge; your watch buzzes once at 20% and once at 10%
+> phone battery, toggle in the Battery guardian card).
+>
 > **Upgrading to 1.5.1:** just install it over 1.5.0 — same signing
 > key, no uninstall, all settings and your pairing carry over. Fix:
 > Mac control could never connect in 1.4.0–1.5.0 ("Mac request …
@@ -153,6 +163,7 @@ Messages from anyone else who finds your bot are ignored.
 - `menu` — numbered text menu (aliases: `gui`, `buttons`, `panel`).
   Mercury on the watch doesn't show Telegram inline buttons, so reply
   with a number: 1 Lights, 2 Music, 3 Phone, 4 Status, 5 Mac, 6 Spark,
+  7 Photo, 8 Battery,
   0 back/close.
   Submenus work the same way (e.g. Lights: 1 on, 2 off, 11 status,
   0 back) and are re-sent after each action. A menu stays active for
@@ -189,6 +200,15 @@ Messages from anyone else who finds your bot are ignored.
   No terminal/shell command, deliberately.
 - `spark <message>` (alias `ask spark <message>`) — ask Spark from
   your wrist; the reply buzzes here, can take a minute (see 5d).
+- `mac clipboard` — read your Mac clipboard to your watch (truncated
+  at 3500 chars); `mac clip <text>` — set your Mac clipboard.
+- `clip <text>` — put text on your phone clipboard.
+- `photo` / `photo front` — snap the phone camera, photo lands in the
+  bot chat. Needs the one-time camera grant in Step 3 — Permissions;
+  only ever fires on this command from your paired chat.
+- `battery` — phone battery % (+charging) and Mac battery if Mac
+  control is set up. Battery guardian alerts (20%/10%, once per
+  discharge) can be toggled in the app.
 
 ### 5b. AiDot lights (optional, new in 1.1)
 Controls AiDot Wi-Fi bulbs (e.g. Wi-Fi RGBW A19 2nd Gen) directly over
@@ -324,8 +344,9 @@ authorization), light scenes/timer parsing and scene-runner
 cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
 relay, dictation-punctuation tolerance, and the cleartext-manifest
-regression guard for Mac control — 127 tests.
-Version 1.5.1
-(versionCode 11), signed with the preserved key at
+regression guard for Mac control, and v1.6 clipboard/photo/battery
+parsing, battery-alert decisions, and menu appends — 147 tests.
+Version 1.6.0
+(versionCode 12), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

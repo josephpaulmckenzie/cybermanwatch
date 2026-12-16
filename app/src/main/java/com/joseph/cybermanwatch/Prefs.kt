@@ -161,6 +161,21 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_LIGHTS_TIMER_ACTION, "") ?: ""
         set(value) { sp.edit().putString(KEY_LIGHTS_TIMER_ACTION, value).commit() }
 
+    // --- Battery guardian (v1.6) ---
+
+    var batteryAlertsEnabled: Boolean
+        get() = sp.getBoolean(KEY_BATTERY_ALERTS, true)
+        set(value) = sp.edit().putBoolean(KEY_BATTERY_ALERTS, value).apply()
+
+    /** Which low-battery thresholds already alerted this discharge cycle. */
+    var batteryAlerted20: Boolean
+        get() = sp.getBoolean(KEY_BATTERY_ALERTED_20, false)
+        set(value) { sp.edit().putBoolean(KEY_BATTERY_ALERTED_20, value).commit() }
+
+    var batteryAlerted10: Boolean
+        get() = sp.getBoolean(KEY_BATTERY_ALERTED_10, false)
+        set(value) { sp.edit().putBoolean(KEY_BATTERY_ALERTED_10, value).commit() }
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -238,5 +253,8 @@ class Prefs(context: Context) {
         private const val KEY_RELAY_SEEN = "relay_last_seen_sec"
         private const val KEY_LIGHTS_TIMER_DEADLINE = "lights_timer_deadline_ms"
         private const val KEY_LIGHTS_TIMER_ACTION = "lights_timer_action"
+        private const val KEY_BATTERY_ALERTS = "battery_alerts_enabled"
+        private const val KEY_BATTERY_ALERTED_20 = "battery_alerted_20"
+        private const val KEY_BATTERY_ALERTED_10 = "battery_alerted_10"
     }
 }

@@ -25,6 +25,7 @@ class BridgeService : Service() {
     @Volatile private var generation = 0
     private var worker: Thread? = null
     private var relayWorker: Thread? = null
+    private var batteryWorker: Thread? = null
     private lateinit var handler: CommandHandler
 
     // Numbered text-menu state (Mercury can't show inline buttons, so
@@ -63,6 +64,7 @@ class BridgeService : Service() {
             val gen = ++generation
             worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop(gen) }
             relayWorker = thread(name = "spark-relay", isDaemon = true) { relayLoop(gen) }
+            batteryWorker = thread(name = "battery-guardian", isDaemon = true) { batteryLoop(gen) }
             // Re-arm a persisted lights timer (fires at once if overdue).
             LightScheduler.rearmOnBridgeStart(this)
             // Register the bot command list (fire-and-forget) so clients
@@ -88,6 +90,7 @@ class BridgeService : Service() {
         generation++
         worker?.interrupt()
         relayWorker?.interrupt()
+        batteryWorker?.interrupt()
         try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
     }
@@ -182,6 +185,52 @@ class BridgeService : Service() {
             } catch (e: Exception) {
                 try { sleepQuietly(backoffMs) } catch (ie: InterruptedException) { break }
                 backoffMs = minOf(backoffMs * 2, 120_000L)
+            }
+        }
+    }
+
+    /**
+     * Battery guardian: one watch alert at 20% and one at 10% per
+     * discharge cycle (persisted flags, reset on charge). Checked
+     * once a minute; silent when disabled in settings.
+     */
+    private fun batteryLoop(gen: Int) {
+        while (running && gen == generation) {
+            try {
+                val prefs = Prefs(this)
+                if (prefs.isConfigured() && prefs.serviceEnabled &&
+                    prefs.batteryAlertsEnabled
+                ) {
+                    val state = PhoneBattery.read(this)
+                    val level = state.levelPct
+                    if (level != null) {
+                        when (val d = BatteryLogic.decide(
+                            level, state.charging,
+                            prefs.batteryAlerted20, prefs.batteryAlerted10)) {
+                            is BatteryLogic.Decision.Alert -> {
+                                // Persist BEFORE sending: a crash must not
+                                // turn one alert into a spam loop.
+                                if (d.threshold <= BatteryLogic.CRITICAL) {
+                                    prefs.batteryAlerted10 = true
+                                    prefs.batteryAlerted20 = true
+                                } else prefs.batteryAlerted20 = true
+                                TelegramApi(prefs.botToken).sendMessage(
+                                    prefs.chatId,
+                                    BatteryLogic.alertText(level, d.threshold))
+                            }
+                            BatteryLogic.Decision.Reset -> {
+                                prefs.batteryAlerted20 = false
+                                prefs.batteryAlerted10 = false
+                            }
+                            BatteryLogic.Decision.None -> Unit
+                        }
+                    }
+                }
+                sleepQuietly(60_000)
+            } catch (e: InterruptedException) {
+                break
+            } catch (e: Exception) {
+                try { sleepQuietly(60_000) } catch (ie: InterruptedException) { break }
             }
         }
     }

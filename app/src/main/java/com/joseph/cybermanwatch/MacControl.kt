@@ -22,6 +22,8 @@ import java.util.Locale
  *   GET  /api/screenshot?w=1280 -> JPEG bytes (or JSON error)
  *   POST /api/say        {"text":"..."}
  *   POST /api/open       {"app":"Safari"} or {"url":"https://..."}
+ *   GET  /api/clipboard  -> {ok,text}   (pbpaste)
+ *   POST /api/clipboard  {"text":"..."} -> {ok,chars}  (pbcopy)
  * Auth is "Authorization: Bearer <pairing token>"; failures come back as
  * {error:"..."} with 400/401/404/500/501.
  *
@@ -56,6 +58,8 @@ object MacCommandParser {
         object Wake : MacAction()
         object Screenshot : MacAction()
         object Help : MacAction()
+        object ClipboardGet : MacAction()
+        data class ClipboardSet(val text: String) : MacAction()
         data class Say(val text: String) : MacAction()
         data class Open(val target: String) : MacAction()
         data class Invalid(val message: String) : MacAction()
@@ -67,6 +71,8 @@ object MacCommandParser {
         "mac screenshot\n" +
         "mac say <text>\n" +
         "mac open <app or URL>  (e.g. mac open Safari)\n" +
+        "mac clipboard  (read Mac clipboard)\n" +
+        "mac clip <text>  (set Mac clipboard)\n" +
         "mac help"
 
     /**
@@ -104,6 +110,9 @@ object MacCommandParser {
             "help" ->
                 if (structuredRest.isEmpty()) MacAction.Help
                 else MacAction.Invalid(USAGE)
+            "clipboard", "clip" ->
+                if (rest.isEmpty()) MacAction.ClipboardGet
+                else MacAction.ClipboardSet(rest)
             "say" ->
                 if (rest.isEmpty())
                     MacAction.Invalid("🖥️ Usage: mac say <text>\n$USAGE")
@@ -298,7 +307,7 @@ object MacHttp {
         else -> null
     }
 
-    private fun batteryText(v: Any?): String? {
+    internal fun batteryText(v: Any?): String? {
         asDouble(v)?.let { return "${formatNumber(it)}%" }
         val raw = v.asStr()?.trim() ?: return null
         // pmset line: "-InternalBattery-0 (id=…) 85%; discharging; 4:12 …"
@@ -402,6 +411,9 @@ class MacClient(private val host: String,
                 is MacCommandParser.MacAction.Screenshot -> doScreenshot()
                 is MacCommandParser.MacAction.Say -> doSay(action.text)
                 is MacCommandParser.MacAction.Open -> doOpen(action.target)
+                is MacCommandParser.MacAction.ClipboardGet -> doClipboardGet()
+                is MacCommandParser.MacAction.ClipboardSet ->
+                    doClipboardSet(action.text)
                 else -> MacResult.Text(MacCommandParser.USAGE) // unreachable
             }
         } catch (e: UnknownHostException) {
@@ -503,6 +515,38 @@ class MacClient(private val host: String,
         resp.map ?: return MacResult.Text(resp.errorText(host, port))
         val what = body["url"].asStr() ?: target
         return MacResult.Text("🖥️ Opening $what on your Mac.")
+    }
+
+    private fun doClipboardGet(): MacResult {
+        val resp = fetchJson("/api/clipboard")
+        val map = resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        val text = map["text"].asStr()
+            ?: return MacResult.Text(
+                "📋 Mac agent answered but sent no clipboard text — " +
+                    "its version may differ from what CybermanWatch expects.")
+        if (text.isEmpty()) return MacResult.Text("📋 Mac clipboard is empty.")
+        return MacResult.Text("📋 Mac clipboard:\n" + ClipText.truncate(text))
+    }
+
+    private fun doClipboardSet(text: String): MacResult {
+        val resp = postJson("/api/clipboard", linkedMapOf("text" to text))
+        resp.map ?: return MacResult.Text(resp.errorText(host, port))
+        return MacResult.Text(
+            "📋 On your Mac clipboard (${text.length} chars). Paste away.")
+    }
+
+    /**
+     * Mac battery text for the 'battery' command, or null when the Mac
+     * is unreachable / reports none. Never throws.
+     */
+    fun macBatteryText(): String? {
+        if (host.isBlank() || token.isBlank() || port !in 1..65535) return null
+        return try {
+            val resp = fetchJson("/api/status")
+            resp.map?.let { MacHttp.batteryText(it["battery"]) }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun doScreenshot(): MacResult {

@@ -380,6 +380,15 @@ class MainActivity : Activity() {
             addView(secondaryButton("Grant Do Not Disturb access (optional, for 'dnd' command)") {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
             })
+            addView(bodyText(
+                "Camera (optional, for the 'photo' command): the phone camera " +
+                    "only ever fires when you send 'photo' from your paired " +
+                    "chat. Grant access here, or leave it denied and 'photo' " +
+                    "will just explain itself."
+            ))
+            addView(secondaryButton("Grant camera access (optional, for 'photo' command)") {
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
+            })
         })
 
         // ---- Step 4: run ----------------------------------------------
@@ -388,6 +397,22 @@ class MainActivity : Activity() {
             addView(toggleButton)
             statusLabel = infoBlock("", mono = true, size = 13.5f)
             addView(statusLabel)
+        })
+
+        // ---- Battery guardian -----------------------------------------
+        root.addView(card("🔋", "Battery guardian", "Low-battery buzz on your wrist") {
+            addView(bodyText(
+                "Send 'battery' to your bot anytime for phone + Mac charge. " +
+                    "With alerts on, your watch buzzes once at 20% and once " +
+                    "at 10% phone battery (reset when you charge)."
+            ))
+            addView(styleCheck(CheckBox(this@MainActivity).apply {
+                text = "Low-battery alerts to watch"
+                isChecked = prefs.batteryAlertsEnabled
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.batteryAlertsEnabled = checked
+                }
+            }))
         })
 
         // ---- AiDot lights ---------------------------------------------
@@ -439,6 +464,7 @@ class MainActivity : Activity() {
             addView(bodyText(
                 "Control your Mac from your watch via CybermanMac: send " +
                     "'mac status', 'mac lock', 'mac sleep', 'mac screenshot', " +
+                    "'mac clipboard', " +
                     "'mac say <text>' to your bot. Start the CybermanMac agent " +
                     "on your Mac — it prints the Mac IP, port (8765) and " +
                     "pairing token. Enter them here. LAN only: phone and Mac " +
@@ -512,6 +538,10 @@ class MainActivity : Activity() {
                     "lights off in 30 — timer\n" +
                     "mac status/lock/sleep/wake/screenshot\n" +
                     "mac say <text> · mac open <app>\n" +
+                    "mac clipboard · mac clip <text>\n" +
+                    "clip <text> — phone clipboard\n" +
+                    "photo / photo front — phone camera\n" +
+                    "battery — phone + Mac charge\n" +
                     "spark <message> — ask Spark\n" +
                     "status · help",
                 mono = true, size = 13.5f
