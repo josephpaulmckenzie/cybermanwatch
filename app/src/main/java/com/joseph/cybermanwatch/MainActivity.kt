@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -361,14 +362,13 @@ class MainActivity : Activity() {
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@MainActivity).apply {
-                text = "◉"
-                textSize = 26f
-                setTextColor(accent)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(10) }
+            // v2.0.6: Joseph's Cyberman icon (full art) in the header.
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(resources.getIdentifier(
+                    "cyberman_full", "drawable", packageName))
+                contentDescription = "Cyberman"
+                layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+                    .apply { rightMargin = dp(12) }
             })
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
