@@ -10,12 +10,14 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
+import android.view.Surface
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.HandlerThread
@@ -132,10 +134,36 @@ object PhoneClipboard {
 }
 
 /**
- * One-shot Camera2 still capture, no preview surface, no dependencies.
+ * One-shot Camera2 still capture with a dummy preview surface (no
+ * visible preview), no dependencies. Background access on Android
+ * 14+ additionally requires the bridge FGS camera type — see
+ * BridgeService.startForegroundWithNotification.
  * Blocking; call off the UI thread. Returns downscaled JPEG bytes or
  * throws with a plain-language message.
  */
+/** Human text for CameraDevice.StateCallback error codes. */
+object CameraErrors {
+    fun message(error: Int): String = when (error) {
+        // CameraDevice.ERROR_CAMERA_IN_USE
+        1 -> "camera is in use by another app — close it and try 'photo' again"
+        // ERROR_MAX_CAMERAS_IN_USE
+        2 -> "too many cameras open — try 'photo' again in a moment"
+        // ERROR_CAMERA_DISABLED
+        3 -> "camera is disabled by device policy"
+        // ERROR_CAMERA_DEVICE: fatal device error; on Android 14+ this
+        // is also what background capture without the camera
+        // foreground-service type returns.
+        4 -> "camera device error (4) — Android blocked background " +
+            "camera access or the camera crashed. Make sure the " +
+            "CybermanWatch bridge is running, then try 'photo' again; " +
+            "if it repeats, toggle the bridge off/on in the app"
+        // ERROR_CAMERA_SERVICE
+        5 -> "camera service error (5) — try 'photo' again; " +
+            "a phone restart clears a stuck camera service"
+        else -> "camera error $error"
+    }
+}
+
 object CameraCapture {
 
     fun hasPermission(context: Context): Boolean =
@@ -187,6 +215,13 @@ object CameraCapture {
 
         var device: CameraDevice? = null
         var session: CameraCaptureSession? = null
+        // Dummy preview surface: some Motorola HALs error out
+        // (ERROR_CAMERA_DEVICE) on a still-only session with no
+        // preview stream, and AE/AF never converge without one.
+        val previewTexture = SurfaceTexture(0).apply {
+            setDefaultBufferSize(640, 480)
+        }
+        val previewSurface = Surface(previewTexture)
         try {
             val opened = CountDownLatch(1)
             cm.openCamera(cameraId, object : CameraDevice.StateCallback() {
@@ -198,7 +233,7 @@ object CameraCapture {
                     opened.countDown(); latch.countDown()
                 }
                 override fun onError(camera: CameraDevice, error: Int) {
-                    failureRef.set("camera error $error"); camera.close()
+                    failureRef.set(CameraErrors.message(error)); camera.close()
                     opened.countDown(); latch.countDown()
                 }
             }, handler)
@@ -208,7 +243,7 @@ object CameraCapture {
             val configured = CountDownLatch(1)
             @Suppress("DEPRECATION")
             device!!.createCaptureSession(
-                listOf(reader.surface),
+                listOf(previewSurface, reader.surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
                         session = s; configured.countDown()
@@ -219,6 +254,28 @@ object CameraCapture {
                 }, handler)
             if (!configured.await(5, TimeUnit.SECONDS) || session == null)
                 throw IllegalStateException(failureRef.get() ?: "camera session failed")
+
+            // Run preview briefly so AE/AF converge, then precapture.
+            val preview = device!!.createCaptureRequest(
+                CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(previewSurface)
+                set(CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                set(CaptureRequest.CONTROL_AE_MODE,
+                    CaptureRequest.CONTROL_AE_MODE_ON)
+            }.build()
+            session!!.setRepeatingRequest(preview, null, handler)
+            Thread.sleep(600)
+            try {
+                val precapture = device!!.createCaptureRequest(
+                    CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(previewSurface)
+                    set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                        CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+                }.build()
+                session!!.capture(precapture, null, handler)
+                Thread.sleep(400)
+            } catch (e: Exception) { /* precapture is best-effort */ }
 
             val request = device!!.createCaptureRequest(
                 CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -241,6 +298,8 @@ object CameraCapture {
             try { session?.close() } catch (e: Exception) { }
             try { device?.close() } catch (e: Exception) { }
             try { reader.close() } catch (e: Exception) { }
+            try { previewSurface.release() } catch (e: Exception) { }
+            try { previewTexture.release() } catch (e: Exception) { }
             thread.quitSafely()
         }
     }

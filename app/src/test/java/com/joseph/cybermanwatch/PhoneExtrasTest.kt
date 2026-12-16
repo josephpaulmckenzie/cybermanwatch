@@ -160,4 +160,21 @@ class PhoneExtrasTest {
         assertEquals(MenuChoice.Action(MenuScreen.MAC, "mac screenshot"),
             Menu.resolveNumber(MenuScreen.MAC, 5))
     }
+
+    // --- Camera error mapping (v1.6.1) ---
+
+    @Test fun cameraError4ExplainsBackgroundBlock() {
+        val m = CameraErrors.message(4)
+        assertTrue(m.contains("error (4)"))
+        assertTrue(m.contains("bridge"))
+        assertTrue(m.contains("photo"))
+    }
+
+    @Test fun cameraErrorsHumanForKnownCodes() {
+        assertTrue(CameraErrors.message(1).contains("in use"))
+        assertTrue(CameraErrors.message(2).contains("too many"))
+        assertTrue(CameraErrors.message(3).contains("disabled"))
+        assertTrue(CameraErrors.message(5).contains("camera service"))
+        assertEquals("camera error 99", CameraErrors.message(99))
+    }
 }

@@ -29,6 +29,9 @@ class CommandHandler(private val context: Context) {
     /** Set by BridgeService: delivers a photo (Mac screenshot) to the chat. */
     @Volatile var photoSink: ((ByteArray, String) -> Boolean)? = null
 
+    /** Set by BridgeService: refresh FGS type before camera capture. */
+    @Volatile var beforePhoto: (() -> Unit)? = null
+
     /** Executes a command; returns a reply string to send back to Telegram (or null). */
     fun execute(parsed: ParsedCommand): String? {
         return try {
@@ -325,6 +328,7 @@ class CommandHandler(private val context: Context) {
             return "📷 Camera permission not granted yet. Open CybermanWatch " +
                 "on your phone, Step 3 — Permissions, tap 'Grant camera " +
                 "access', allow it, then send 'photo' again."
+        try { beforePhoto?.invoke() } catch (e: Exception) { }
         val jpeg = try {
             CameraCapture.capture(context, front)
         } catch (e: SecurityException) {

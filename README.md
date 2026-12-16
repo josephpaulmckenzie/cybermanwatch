@@ -54,6 +54,16 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.6.1:** just install it over 1.6.0 — same signing
+> key, no uninstall, settings/pairing/camera grant carry over. Fix:
+> `photo` failed with "camera error 4" because Android 14 only grants
+> while-in-use camera access to a foreground service that declares
+> the **camera** type (the bridge was dataSync-only). The bridge now
+> claims `dataSync|camera` once camera permission is granted
+> (re-claimed on grant and before each capture, dataSync fallback if
+> not granted), capture runs a dummy preview + AE precapture for
+> Motorola HALs, and camera errors explain themselves.
+>
 > **Upgrading to 1.6.0:** just install it over 1.5.1 — same signing
 > key, no uninstall, all settings and your pairing carry over. New:
 > clipboard from the wrist (`mac clipboard` reads your Mac clipboard,
@@ -345,8 +355,8 @@ cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
 relay, dictation-punctuation tolerance, and the cleartext-manifest
 regression guard for Mac control, and v1.6 clipboard/photo/battery
-parsing, battery-alert decisions, and menu appends — 147 tests.
-Version 1.6.0
-(versionCode 12), signed with the preserved key at
+parsing, battery-alert decisions, and menu appends — 149 tests.
+Version 1.6.1
+(versionCode 13), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

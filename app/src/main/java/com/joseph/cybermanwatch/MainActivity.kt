@@ -238,6 +238,21 @@ class MainActivity : Activity() {
         ).apply { rightMargin = dp(8) }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // Camera granted after the bridge started: restart-claim the
+        // foreground-service type so Android 14 while-in-use camera
+        // access applies (otherwise 'photo' fails with error 4).
+        if (requestCode == 2 && grantResults.firstOrNull() ==
+                PackageManager.PERMISSION_GRANTED && BridgeService.isRunning) {
+            try { BridgeService.start(this) } catch (e: Exception) { }
+        }
+        refreshStatus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Settings screen shows decrypted token/password fields; keep it

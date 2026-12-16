@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -39,6 +41,11 @@ class BridgeService : Service() {
         super.onCreate()
         handler = CommandHandler(this)
         // Mac screenshots go out as Telegram photos to the paired chat.
+        // Before a 'photo' capture, re-claim the camera FGS type in
+        // case CAMERA was granted after the bridge started (Android 14
+        // only grants while-in-use camera access to an FGS that
+        // declared the camera type; dataSync alone -> error 4).
+        handler.beforePhoto = { startForegroundWithNotification() }
         handler.photoSink = { jpeg, caption ->
             val prefs = Prefs(this)
             prefs.isConfigured() &&
@@ -430,10 +437,35 @@ class BridgeService : Service() {
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        // Claim the camera type only when CAMERA is actually granted:
+        // Android 14 throws SecurityException for FGS type camera
+        // without the runtime permission. Grant-after-start is handled
+        // because onStartCommand and the beforePhoto hook both re-run
+        // this. Never let a type problem kill the bridge: fall back
+        // to dataSync-only, then to untyped.
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (Build.VERSION.SDK_INT >= 30 &&
+            checkSelfPermission(Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, notification, types)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("CybermanWatch",
+                "typed startForeground failed, falling back", e)
+            try {
+                if (Build.VERSION.SDK_INT >= 29) startForeground(
+                    NOTIF_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                else startForeground(NOTIF_ID, notification)
+            } catch (e2: Exception) {
+                startForeground(NOTIF_ID, notification)
+            }
         }
     }
 
