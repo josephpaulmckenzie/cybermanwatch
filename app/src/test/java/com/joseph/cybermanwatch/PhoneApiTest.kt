@@ -115,6 +115,37 @@ class PhoneApiTest {
         assertNull(ApiRoutes.resolve("GET", "/api/clipboard"))
     }
 
+    @Test fun cameraSensitivityRoutePostOnly() {
+        // v2.1.7 standalone sensitivity endpoint.
+        assertEquals(ApiRoute.CAMERA_SENSITIVITY,
+            ApiRoutes.resolve("POST", "/api/camera/sensitivity"))
+        assertNull(ApiRoutes.resolve("GET", "/api/camera/sensitivity"))
+        assertNull(ApiRoutes.resolve("DELETE",
+            "/api/camera/sensitivity"))
+        assertNull(ApiRoutes.resolve("POST",
+            "/api/camera/sensitivityX"))
+    }
+
+    @Test fun cameraSensitivityArgStrict() {
+        assertEquals(Sensitivity.LOW, ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to "low")))
+        assertEquals(Sensitivity.MEDIUM, ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to "Medium")))
+        assertEquals(Sensitivity.HIGH, ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to " HIGH ")))
+        // Bogus/missing/wrong-type -> null (handler 400s), never
+        // a silent medium via Sensitivity.parse.
+        assertNull(ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to "bogus")))
+        assertNull(ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to "")))
+        assertNull(ApiRoutes.sensitivityArg(emptyMap()))
+        assertNull(ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to 2)))
+        assertNull(ApiRoutes.sensitivityArg(
+            mapOf("sensitivity" to true)))
+    }
+
     // ---------------------------------------------------- texts/send gate
 
     @Test fun textsSendRefusesWithoutConfirmedTrue() {

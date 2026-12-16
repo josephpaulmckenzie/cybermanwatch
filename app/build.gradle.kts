@@ -11,8 +11,8 @@ android {
         applicationId = "com.joseph.cybermanwatch"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "2.1.6"
+        versionCode = 32
+        versionName = "2.1.7"
     }
 
     buildTypes {

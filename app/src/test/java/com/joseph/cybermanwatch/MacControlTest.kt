@@ -719,6 +719,25 @@ class MacControlTest {
         assertFalse(msg, msg.contains(FAKE_TOKEN))
     }
 
+    @Test fun macCameraSensitivityPathAndBlankSetup() {
+        // v2.1.7: POST /api/lan/maccamera/sensitivity on :8772.
+        assertEquals(
+            "http://192.168.254.79:8772" +
+                "/api/lan/maccamera/sensitivity",
+            MacCameraLanClient.requestUrl("192.168.254.79:8765",
+                "/api/lan/maccamera/sensitivity"))
+        val noHost = MacCameraLanClient.setSensitivity(
+            "", FAKE_TOKEN, "high")
+        assertEquals(false, noHost["ok"])
+        assertTrue(noHost["error"].toString()
+            .contains("No Mac address"))
+        val noToken = MacCameraLanClient.setSensitivity(
+            "192.168.254.79", "  ", "high")
+        assertEquals(false, noToken["ok"])
+        assertTrue(noToken["error"].toString()
+            .contains("No Mac token"))
+    }
+
     @Test fun macCameraBlankSetupIsDiagnosticNotNull() {
         val noHost = MacCameraLanClient.status("", FAKE_TOKEN)
         assertEquals(false, noHost["ok"])

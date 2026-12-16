@@ -80,6 +80,41 @@ class DashboardTest {
         assertEquals(Triple(false, true, true),
             DashboardLogic.macCamButtons(true, true))
     }
+    @Test fun sensitivitySegmentedOptionsAndHighlight() {
+        // v2.1.7 visible Low/Medium/High in both camera sections.
+        assertEquals(listOf("low", "medium", "high"),
+            DashboardLogic.SENSITIVITY_OPTIONS)
+        assertEquals(listOf("Low", "Medium", "High"),
+            DashboardLogic.SENSITIVITY_OPTIONS.map {
+                DashboardLogic.sensitivityLabel(it) })
+        // Exactly the current value is highlighted.
+        for (opt in DashboardLogic.SENSITIVITY_OPTIONS) {
+            assertTrue(DashboardLogic.sensitivitySelected(opt, opt))
+            assertFalse(DashboardLogic.sensitivitySelected(
+                opt, if (opt == "low") "high" else "low"))
+        }
+        assertTrue(DashboardLogic.sensitivitySelected(
+            "MEDIUM", "medium"))
+        // Unknown/missing (old CC, unreachable): nothing highlighted.
+        assertFalse(DashboardLogic.sensitivitySelected(null, "medium"))
+        assertFalse(DashboardLogic.sensitivitySelected("bogus", "medium"))
+        assertEquals("high",
+            DashboardLogic.normalizeSensitivity(" High "))
+        assertNull(DashboardLogic.normalizeSensitivity("bogus"))
+        assertNull(DashboardLogic.normalizeSensitivity(null))
+    }
+
+    @Test fun macCameraLabelIncludesSensitivityDetail() {
+        assertTrue(DashboardLogic.macCameraLabel(linkedMapOf(
+            "armed" to true, "alertCount" to 1,
+            "sensitivity" to "high"))
+            .contains("sensitivity high"))
+        // One-liner stays one line, no sensitivity clutter.
+        assertEquals("Mac: ARMED",
+            DashboardLogic.macCameraShortLabel(linkedMapOf(
+                "armed" to true, "sensitivity" to "high")))
+    }
+
     @Test fun appVersionFormatShowsNameAndCode() {
         assertEquals("v2.1.5 (30)", AppVersion.format("2.1.5", 30))
         assertEquals("v2.1.5", AppVersion.format(" 2.1.5 ", 0))

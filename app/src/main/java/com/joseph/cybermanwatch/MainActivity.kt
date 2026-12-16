@@ -64,6 +64,7 @@ class MainActivity : Activity() {
     private lateinit var serverPortField: EditText
     private lateinit var serverStatusLabel: TextView
     private lateinit var cameraStatusLabel: TextView
+    private val cameraSensBtns = mutableMapOf<Sensitivity, Button>()
     private lateinit var bridgePill: TextView
     private lateinit var accessPill: TextView
     private val pairing = PairingManager()
@@ -727,18 +728,19 @@ class MainActivity : Activity() {
                 refreshStatus()
             })
             addView(bodyText("Motion sensitivity (applies immediately):"))
-            addView(secondaryButton("Sensitivity: low") {
-                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.LOW)
-                refreshStatus()
-            })
-            addView(secondaryButton("Sensitivity: medium") {
-                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.MEDIUM)
-                refreshStatus()
-            })
-            addView(secondaryButton("Sensitivity: high") {
-                SecurityCamera.setSensitivity(this@MainActivity, Sensitivity.HIGH)
-                refreshStatus()
-            })
+            // v2.1.7: current value highlighted, synced with the
+            // dashboard segmented control via prefs (refreshStatus).
+            for (sens in Sensitivity.values()) {
+                val b = secondaryButton(
+                    "Sensitivity: ${sens.name.lowercase()}") {
+                    SecurityCamera.setSensitivity(
+                        this@MainActivity, sens)
+                    refreshStatus()
+                }
+                cameraSensBtns[sens] = b
+                addView(b)
+            }
+            updateCameraSensButtons()
         })
 
         // ---- Talk to Spark --------------------------------------------
@@ -1112,6 +1114,25 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
+    /** Highlight the current sensitivity in Settings (v2.1.7).
+     *  Reads prefs, so a change from the dashboard or Command
+     *  Center shows here on the next refresh/tab switch. */
+    private fun updateCameraSensButtons() {
+        val current = Sensitivity.parse(prefs.cameraSensitivity)
+        for ((sens, b) in cameraSensBtns) {
+            val selected = sens == current
+            b.setTypeface(b.typeface,
+                if (selected) Typeface.BOLD else Typeface.NORMAL)
+            b.setTextColor(if (selected) onAccent else silver)
+            b.background = RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#332CE8D5")),
+                rounded(
+                    if (selected) accent
+                    else Color.parseColor("#1B2632"),
+                    14, if (selected) null else cardBorder), null)
+        }
+    }
+
     private fun refreshStatus() {
         val listenerOk = BridgeNotificationListener.instance != null
         val pm = getSystemService(POWER_SERVICE) as PowerManager
@@ -1184,6 +1205,7 @@ class MainActivity : Activity() {
         if (::cameraStatusLabel.isInitialized) {
             cameraStatusLabel.text = SecurityCamera.status().format()
         }
+        updateCameraSensButtons()
         if (::apiStatusLabel.isInitialized) {
             apiStatusLabel.text = buildString {
                 append("Phone IP: ")

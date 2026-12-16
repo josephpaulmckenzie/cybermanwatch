@@ -141,7 +141,8 @@ enum class ApiRoute {
     STATUS, BATTERY, RING, PHOTO, LIGHTS_STATUS, LIGHTS, MUSIC,
     TEXTS, TEXTS_THREAD, TEXTS_SEND, CLIPBOARD, CLIPS, SPARK, SPARK_REPLY,
     CAMERA_ARM, CAMERA_DISARM, CAMERA_START, CAMERA_STOP,
-    CAMERA_FRAME, CAMERA_STATUS, NOTIFY, MUSIC_NOWPLAYING
+    CAMERA_FRAME, CAMERA_STATUS, CAMERA_SENSITIVITY, NOTIFY,
+    MUSIC_NOWPLAYING
 }
 
 /**
@@ -178,6 +179,9 @@ object ApiRoutes {
             "/api/camera/stop" -> if (write) ApiRoute.CAMERA_STOP else null
             "/api/camera/frame" -> if (read) ApiRoute.CAMERA_FRAME else null
             "/api/camera/status" -> if (read) ApiRoute.CAMERA_STATUS else null
+            // v2.1.7: standalone sensitivity (no re-arm needed).
+            "/api/camera/sensitivity" ->
+                if (write) ApiRoute.CAMERA_SENSITIVITY else null
             // Mac-camera alert -> paired Telegram chat (watch buzz).
             "/api/notify" -> if (write) ApiRoute.NOTIFY else null
             "/api/music/nowplaying" ->
@@ -200,6 +204,15 @@ object ApiRoutes {
         if (body["message"].asStr().isNullOrBlank()) return "missing 'message'"
         return null
     }
+
+    /**
+     * Strict sensitivity from an API body (v2.1.7): only
+     * low/medium/high (any case) pass; missing or bogus -> null
+     * so the handler 400s. Sensitivity.parse would silently
+     * default bogus input to MEDIUM — wrong for an API.
+     */
+    fun sensitivityArg(body: Map<String, Any?>): Sensitivity? =
+        Sensitivity.parseStrict(body["sensitivity"].asStr())
 
     /** Maps a lights body to the proven watch-command argument. */
     fun lightsArg(body: Map<String, Any?>): String? {
@@ -338,6 +351,8 @@ object PhoneApiDispatch {
                 }
                 ApiRoute.CAMERA_FRAME -> cameraFrame()
                 ApiRoute.CAMERA_STATUS -> cameraStatusResponse()
+                ApiRoute.CAMERA_SENSITIVITY ->
+                    cameraSensitivity(context, body)
                 ApiRoute.NOTIFY -> notify(context, body)
                 ApiRoute.MUSIC_NOWPLAYING -> ApiResponse.json(200,
                     linkedMapOf<String, Any?>(
@@ -686,6 +701,22 @@ object PhoneApiDispatch {
         val err = SecurityCamera.arm(context, front, sens)
         return if (err != null) ApiResponse.error(400, err)
         else cameraStatusResponse()
+    }
+
+    /**
+     * POST /api/camera/sensitivity {"sensitivity":"low|medium|high"}
+     * (v2.1.7): applies live + persists via
+     * SecurityCamera.setSensitivity, armed or not. Invalid or
+     * missing value -> 400, nothing changed.
+     */
+    private fun cameraSensitivity(
+        context: Context, body: Map<String, Any?>
+    ): ApiResponse {
+        val sens = ApiRoutes.sensitivityArg(body)
+            ?: return ApiResponse.error(400,
+                "sensitivity must be \"low\", \"medium\", or \"high\"")
+        SecurityCamera.setSensitivity(context, sens)
+        return cameraStatusResponse()
     }
 
     private fun cameraDisarm(context: Context): ApiResponse {

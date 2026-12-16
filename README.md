@@ -54,6 +54,17 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 2.1.7:** just install it over 2.1.6 — same signing
+> key, no uninstall, settings/pairing carry over. New: **motion
+> sensitivity controls in the dashboard** — the **Security Cameras**
+> card now shows **Sensitivity: Low / Medium / High** for the phone
+> camera (current value highlighted, tap applies + saves
+> immediately, synced with the Settings card buttons) and the same
+> for the **Mac camera** via Command Center v1.8.7 (highlighted from
+> Command Center, disabled when it is unreachable). New phone API
+> `POST /api/camera/sensitivity` lets Command Center set the phone
+> sensitivity without re-arming (invalid values are refused).
+>
 > **Upgrading to 2.1.4:** just install it over 2.1.3 — same signing
 > key, no uninstall, settings/pairing carry over. New: **Recent
 > alerts** at the bottom of the dashboard **Security Cameras**

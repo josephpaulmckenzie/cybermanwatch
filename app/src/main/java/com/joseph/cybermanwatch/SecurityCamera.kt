@@ -58,9 +58,17 @@ enum class Sensitivity(val pixelDelta: Int, val changedFraction: Double) {
     HIGH(18, 0.01);
 
     companion object {
+        /** Lenient parse for persisted prefs: unknown -> MEDIUM. */
         fun parse(name: String?): Sensitivity =
-            values().firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) }
-                ?: MEDIUM
+            parseStrict(name) ?: MEDIUM
+
+        /** Strict parse for API input (v2.1.7): unknown/missing ->
+         *  null so the endpoint can 400 instead of silently
+         *  defaulting to medium. */
+        fun parseStrict(name: String?): Sensitivity? =
+            values().firstOrNull {
+                it.name.equals(name?.trim(), ignoreCase = true)
+            }
     }
 }
 

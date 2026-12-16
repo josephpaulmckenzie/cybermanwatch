@@ -737,6 +737,14 @@ object MacCameraLanClient {
         request(host, token, "POST", "/api/lan/maccamera/arm",
             MiniJson.stringify(linkedMapOf("armed" to armed)))
 
+    /** Mac camera motion sensitivity (v2.1.7 / CC v1.8.7):
+     *  "low"|"medium"|"high", applies live + persists on the Mac. */
+    fun setSensitivity(host: String, token: String,
+                       sensitivity: String): Map<String, Any?> =
+        request(host, token, "POST", "/api/lan/maccamera/sensitivity",
+            MiniJson.stringify(
+                linkedMapOf("sensitivity" to sensitivity)))
+
     /** Live-view session; auto-expires server-side if frames stop.
      *  (Wire path keeps Command Center's /preview name.) */
     fun setLiveView(host: String, token: String,

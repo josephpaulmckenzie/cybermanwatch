@@ -64,6 +64,24 @@ class SecurityCameraTest {
         assertEquals(Sensitivity.MEDIUM, Sensitivity.parse(null))
     }
 
+    @Test fun sensitivityParseStrictRejectsBogus() {
+        // v2.1.7 API validation: strict parse must NOT default.
+        assertEquals(Sensitivity.LOW, Sensitivity.parseStrict("low"))
+        assertEquals(Sensitivity.MEDIUM,
+            Sensitivity.parseStrict(" Medium "))
+        assertEquals(Sensitivity.HIGH, Sensitivity.parseStrict("HIGH"))
+        assertEquals(null, Sensitivity.parseStrict("bogus"))
+        assertEquals(null, Sensitivity.parseStrict(""))
+        assertEquals(null, Sensitivity.parseStrict(null))
+        // Exact thresholds (Mac camera mirrors these in CC v1.8.7).
+        assertEquals(40, Sensitivity.LOW.pixelDelta)
+        assertEquals(0.06, Sensitivity.LOW.changedFraction, 0.0)
+        assertEquals(28, Sensitivity.MEDIUM.pixelDelta)
+        assertEquals(0.025, Sensitivity.MEDIUM.changedFraction, 0.0)
+        assertEquals(18, Sensitivity.HIGH.pixelDelta)
+        assertEquals(0.01, Sensitivity.HIGH.changedFraction, 0.0)
+    }
+
     @Test fun gridFromLumaDownsamplesAndHandlesStride() {
         // 64x48 luma, rowStride padded to 80; left half dark, right bright.
         val w = 64; val h = 48; val stride = 80

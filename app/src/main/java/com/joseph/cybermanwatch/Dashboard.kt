@@ -172,6 +172,23 @@ object DashboardLogic {
             else -> "Mac: off"
         }
 
+    /** Sensitivity segmented control (v2.1.7): wire values in
+     *  display order; labels Low/Medium/High. */
+    val SENSITIVITY_OPTIONS = listOf("low", "medium", "high")
+
+    fun sensitivityLabel(value: String): String =
+        value.replaceFirstChar { it.uppercase() }
+
+    /** Strict normalize: unknown/missing -> null (no highlight),
+     *  never a silent medium. */
+    fun normalizeSensitivity(raw: String?): String? =
+        Sensitivity.parseStrict(raw)?.name?.lowercase()
+
+    fun sensitivitySelected(current: String?, option: String): Boolean {
+        val cur = normalizeSensitivity(current) ?: return false
+        return cur == normalizeSensitivity(option)
+    }
+
     fun macCameraLabel(status: Map<String, Any?>?): String {
         if (status == null) return "Mac camera: Command Center unreachable"
         val armed = status["armed"] == true
@@ -180,6 +197,9 @@ object DashboardLogic {
         return buildString {
             append("Mac camera: ").append(if (armed) "ARMED" else "Off")
             append(" · alerts ").append(alerts)
+            normalizeSensitivity(status["sensitivity"].asStr())?.let {
+                append(" · sensitivity ").append(it)
+            }
             if (status["awakeHeld"] == true) append(" · Mac kept awake")
             if (!err.isNullOrBlank()) append("\n⚠ ").append(err)
         }
@@ -284,6 +304,29 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { rightMargin = dp(8); bottomMargin = dp(8) }
+    }
+
+    /** Segmented Low/Medium/High button (v2.1.7): current value
+     *  highlighted accent, others plain; disabled = dimmed. */
+    private fun segBtn(label: String, description: String,
+                       onClick: () -> Unit) =
+        btn(label, onClick = onClick).apply {
+            contentDescription = description
+            minWidth = dp(84)
+        }
+
+    private fun styleSeg(b: Button, selected: Boolean,
+                         enabled: Boolean) {
+        b.isEnabled = enabled
+        b.alpha = if (enabled) 1f else 0.4f
+        b.setTypeface(b.typeface,
+            if (selected) Typeface.BOLD else Typeface.NORMAL)
+        b.setTextColor(if (selected) onAccent else silver)
+        b.background = RippleDrawable(
+            ColorStateList.valueOf(Color.parseColor("#332CE8D5")),
+            rounded(
+                if (selected) accent else Color.parseColor("#1B2632"),
+                999, if (selected) null else cardBorder), null)
     }
 
     private fun row(vararg views: View) = LinearLayout(activity).apply {
@@ -415,6 +458,10 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private lateinit var macDisarmBtn: Button
     private lateinit var macLiveBtn: Button
     private var macCamReachable = false
+    // Sensitivity segmented buttons (v2.1.7), keyed by wire value.
+    private val phoneSensBtns = mutableMapOf<String, Button>()
+    private val macSensBtns = mutableMapOf<String, Button>()
+    private var macCamSensitivity: String? = null
     private lateinit var alertsState: TextView
     private lateinit var alertsStrip: LinearLayout
     private lateinit var alertsViewAllBtn: Button
@@ -667,6 +714,17 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 btn("Live rear") { liveView(false) },
                 btn("Live front") { liveView(true) }
             ))
+            addView(text("Sensitivity", 13.5f, textMuted, bold = true))
+            addView(flow().apply {
+                for (opt in DashboardLogic.SENSITIVITY_OPTIONS) {
+                    addView(segBtn(
+                        DashboardLogic.sensitivityLabel(opt),
+                        "Phone camera sensitivity $opt") {
+                        setPhoneSensitivity(opt)
+                    }.also { phoneSensBtns[opt] = it })
+                }
+            })
+            updatePhoneSensButtons()
             addView(text("Mac camera", 15.5f, textMain, bold = true))
             macCamState = oneLine(text(macShort, 14.5f, textMuted))
             macCamDetails = detailsText()
@@ -677,6 +735,16 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             macDisarmBtn = btn("Disarm Mac") { setMacCameraArmed(false) }
             macLiveBtn = btn("Live view") { macLiveView() }
             addView(flow(macArmBtn, macDisarmBtn, macLiveBtn))
+            addView(text("Sensitivity", 13.5f, textMuted, bold = true))
+            addView(flow().apply {
+                for (opt in DashboardLogic.SENSITIVITY_OPTIONS) {
+                    addView(segBtn(
+                        DashboardLogic.sensitivityLabel(opt),
+                        "Mac camera sensitivity $opt") {
+                        setMacSensitivity(opt)
+                    }.also { macSensBtns[opt] = it })
+                }
+            })
             updateMacCamButtons()
             // Recent alerts (v2.1.4), integrated at the bottom of
             // this card — no separate Camera Alerts card. Mac
@@ -1112,6 +1180,62 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         if (::phoneCamDetails.isInitialized)
             phoneCamDetails.text = status.format()
+        updatePhoneSensButtons()
+    }
+
+    /** Phone highlight from persisted prefs: every path that
+     *  changes sensitivity (dashboard, Settings, phone API, arm)
+     *  writes prefs, and prefs stays right even before the bridge
+     *  restores the live value into SecurityCamera. */
+    private fun updatePhoneSensButtons() {
+        val current = prefs.cameraSensitivity
+        for ((opt, b) in phoneSensBtns) {
+            styleSeg(b,
+                DashboardLogic.sensitivitySelected(current, opt), true)
+        }
+    }
+
+    private fun setPhoneSensitivity(option: String) {
+        val sens = Sensitivity.parseStrict(option) ?: return
+        SecurityCamera.setSensitivity(activity, sens)
+        toast("Phone camera sensitivity: $option")
+        refreshCamera()
+    }
+
+    private fun updateMacSensButtons() {
+        for ((opt, b) in macSensBtns) {
+            styleSeg(b,
+                DashboardLogic.sensitivitySelected(
+                    macCamSensitivity, opt),
+                macCamReachable)
+        }
+    }
+
+    private fun setMacSensitivity(option: String) {
+        if (!prefs.isMacConfigured()) {
+            toast("Set up Mac control in Settings first.")
+            return
+        }
+        bg("macCamSensitivity") {
+            val resp = MacCameraLanClient.setSensitivity(
+                prefs.macHost, prefs.macToken, option)
+            ui {
+                if (resp["ok"] == false) {
+                    toast(resp["error"].asStr()
+                        ?: "Mac camera error")
+                } else {
+                    val status = resp["macCamera"].asMap()
+                    macCamSensitivity = DashboardLogic
+                        .normalizeSensitivity(
+                            status?.get("sensitivity").asStr())
+                        ?: option
+                    macCamReachable = true
+                    toast("Mac camera sensitivity: $option")
+                    updateMacSensButtons()
+                }
+                refreshMacCamera()
+            }
+        }
     }
 
     private fun armPhone(front: Boolean) {
@@ -1192,6 +1316,13 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 val status = resp["macCamera"].asMap()
                 macCamArmed = status?.get("armed") as? Boolean
                 macCamReachable = resp["ok"] != false
+                if (macCamReachable) {
+                    // Older CC without the field: no highlight,
+                    // buttons still try (and error honestly).
+                    macCamSensitivity = DashboardLogic
+                        .normalizeSensitivity(
+                            status?.get("sensitivity").asStr())
+                }
                 if (resp["ok"] == false) {
                     macShort = "Mac: unreachable"
                     macCamDetails.text =
@@ -1222,6 +1353,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         state(macArmBtn, arm)
         state(macDisarmBtn, disarm)
         state(macLiveBtn, live)
+        updateMacSensButtons()
     }
 
     private fun setMacCameraArmed(target: Boolean) {
