@@ -236,4 +236,30 @@ class SecurityTest {
         assertTrue(NoiseFilter.isTelegram("org.thunderdog.challegram"))
         assertFalse(NoiseFilter.isTelegram("com.example.chat"))
     }
+
+    // --- Secret masking (v2.0.5: screenshots allowed, secrets dotted) ---
+
+    @Test
+    fun secretMaskNeverLeaksValueOrLength() {
+        val secret = "123456:AAE-secret-bot-token-value"
+        val masked = SecretMask.mask(secret)
+        assertFalse(masked.contains(secret))
+        assertFalse(masked.contains("AAE"))
+        // Fixed dot count: short and long secrets mask identically.
+        assertEquals(SecretMask.mask("x"), SecretMask.mask(secret))
+        assertTrue(masked.all { it == '•' })
+    }
+
+    @Test
+    fun secretMaskEmptyStaysEmpty() {
+        assertEquals("", SecretMask.mask(""))
+        assertEquals("none yet", SecretMask.labeled("Token", "", "none yet"))
+        assertEquals("Token: " + SecretMask.DOTS,
+            SecretMask.labeled("Token", "abc", "none yet"))
+    }
+
+    @Test
+    fun secretRevealAutoRemasksQuickly() {
+        assertTrue(SecretMask.REVEAL_MS in 1..30_000)
+    }
 }

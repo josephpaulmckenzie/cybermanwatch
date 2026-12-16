@@ -13,6 +13,8 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
@@ -63,6 +65,15 @@ class MainActivity : Activity() {
     private lateinit var bridgePill: TextView
     private lateinit var accessPill: TextView
     private val pairing = PairingManager()
+    // v2.0.5: screenshots allowed; secrets masked by default, revealed
+    // only on explicit tap, auto-remasked after SecretMask.REVEAL_MS
+    // and whenever the screen pauses.
+    private val remaskHandler = Handler(Looper.getMainLooper())
+    private val remaskActions = mutableListOf<() -> Unit>()
+    private var pendingPairingCode: String = ""
+    private var pairingRevealed = false
+    private var apiTokenRevealed = false
+    private var relayRevealed = false
     @Volatile private var pairingActive = false
 
     // ---- Palette -------------------------------------------------------
@@ -171,6 +182,60 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(10) }
         }
 
+    /** Show/Hide toggle for a password field; auto-remasks. */
+    private fun revealButton(field: EditText, what: String): Button {
+        var revealed = false
+        lateinit var btn: Button
+        fun remask() {
+            revealed = false
+            field.inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+            field.setSelection(field.text.length)
+            btn.text = "Show $what"
+        }
+        remaskActions.add { if (revealed) remask() }
+        btn = secondaryButton("Show $what") {
+            if (revealed) {
+                remask()
+            } else {
+                revealed = true
+                field.inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                field.setSelection(field.text.length)
+                btn.text = "Hide $what"
+                remaskHandler.postDelayed(
+                    { if (revealed) remask() }, SecretMask.REVEAL_MS)
+            }
+        }
+        return btn
+    }
+
+    /** Reveal toggle for a secret shown in a label; auto-remasks. */
+    private fun revealLabelButton(
+        what: String, isRevealed: () -> Boolean,
+        setRevealed: (Boolean) -> Unit, render: () -> Unit
+    ): Button {
+        lateinit var btn: Button
+        fun remask() {
+            if (!isRevealed()) return
+            setRevealed(false)
+            btn.text = "Reveal $what"
+            render()
+        }
+        remaskActions.add { remask() }
+        btn = secondaryButton("Reveal $what") {
+            if (isRevealed()) {
+                remask()
+            } else {
+                setRevealed(true)
+                btn.text = "Hide $what"
+                render()
+                remaskHandler.postDelayed({ remask() }, SecretMask.REVEAL_MS)
+            }
+        }
+        return btn
+    }
+
     private fun styleCheck(check: CheckBox): CheckBox = check.apply {
         setTextColor(textMain)
         textSize = 15f
@@ -262,12 +327,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Settings screen shows decrypted token/password fields; keep it
-        // out of screenshots and screen recordings.
-        window.setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_SECURE,
-            android.view.WindowManager.LayoutParams.FLAG_SECURE
-        )
+        // v2.0.5: screenshots allowed (Joseph's call). Secret fields
+        // render as dots by default and only reveal on explicit tap
+        // with auto-remask, so a screenshot can't leak a token.
         window.statusBarColor = bg
         window.navigationBarColor = bg
         prefs = Prefs(this)
@@ -354,6 +416,7 @@ class MainActivity : Activity() {
                 prefs.botToken
             )
             addView(tokenField)
+            addView(revealButton(tokenField, "bot token"))
         })
 
         // ---- Step 2: pairing ------------------------------------------
@@ -371,11 +434,14 @@ class MainActivity : Activity() {
             ).apply {
                 isEnabled = false
                 setTextColor(textMuted)
-                if (prefs.chatId != 0L) setText(prefs.chatId.toString())
+                if (prefs.chatId != 0L) setText(SecretMask.DOTS)
             }
             addView(chatIdField)
             pairingLabel = infoBlock("", size = 15f)
             addView(pairingLabel)
+            addView(revealLabelButton(
+                "pairing code", { pairingRevealed },
+                { pairingRevealed = it }, { renderPairingLabel() }))
             addView(primaryButton("Pair my chat") { startPairing() })
             addView(secondaryButton("Cancel pairing") { cancelPairing() })
             addView(primaryButton("Save settings") { saveSettings() })
@@ -493,6 +559,7 @@ class MainActivity : Activity() {
                 prefs.aidotPassword
             )
             addView(aidotPasswordField)
+            addView(revealButton(aidotPasswordField, "AiDot password"))
             addView(primaryButton("Save AiDot login") { saveAiDotLogin() })
             addView(secondaryButton("Find my bulbs") { findBulbs() })
             addView(secondaryButton("Test: lights on") { testLights("on") })
@@ -544,6 +611,7 @@ class MainActivity : Activity() {
                 prefs.macToken
             )
             addView(macTokenField)
+            addView(revealButton(macTokenField, "Mac token"))
             addView(primaryButton("Save Mac settings") { saveMacSettings() })
             addView(secondaryButton("Test Mac connection") { testMac() })
             macStatusLabel = infoBlock(
@@ -590,7 +658,10 @@ class MainActivity : Activity() {
             )
             addView(apiTokenLabel)
             addView(primaryButton("Generate token") { generateApiToken() })
-            addView(secondaryButton("Copy shown token") { copyApiToken() })
+            addView(revealLabelButton(
+                "token", { apiTokenRevealed },
+                { apiTokenRevealed = it }, { renderApiTokenLabel() }))
+            addView(secondaryButton("Copy token") { copyApiToken() })
         })
 
         // ---- CybermanServer (v1.9) ------------------------------------
@@ -679,7 +750,11 @@ class MainActivity : Activity() {
             ))
             relayTopicLabel = infoBlock(relayTopicText(), mono = true, size = 13.5f)
             addView(relayTopicLabel)
-            addView(primaryButton("Create / show relay topic") { showRelayTopic() })
+            addView(primaryButton("Create relay topic") { showRelayTopic() })
+            addView(revealLabelButton(
+                "relay topic", { relayRevealed },
+                { relayRevealed = it },
+                { relayTopicLabel.text = relayTopicText() }))
             addView(secondaryButton("Copy relay topic") { copyRelayTopic() })
             addView(secondaryButton("Regenerate relay topic") { regenerateRelayTopic() })
         })
@@ -725,6 +800,12 @@ class MainActivity : Activity() {
         })
 
         refreshStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Leaving the screen re-masks every revealed secret.
+        remaskActions.forEach { it() }
     }
 
     override fun onResume() {
@@ -814,9 +895,10 @@ class MainActivity : Activity() {
         }
         if (!saveSettings()) return
         val code = pairing.start()
+        pendingPairingCode = code
+        pairingRevealed = false
         pairingActive = true
-        pairingLabel.text = "Pairing code: $code\n" +
-            "Send that exact code to your bot in Telegram within 5 minutes."
+        renderPairingLabel()
         val wasEnabled = prefs.serviceEnabled
         if (wasEnabled) BridgeService.stop(this)
         thread {
@@ -849,9 +931,9 @@ class MainActivity : Activity() {
                             prefs.chatId = update.chatId
                             prefs.updateOffset = offset
                             runOnUiThread {
-                                chatIdField.setText(update.chatId.toString())
+                                chatIdField.setText(SecretMask.DOTS)
                                 pairingLabel.text =
-                                    "✅ Paired! Chat ${update.chatId} is authorized " +
+                                    "✅ Paired! Your chat is authorized " +
                                         "for bot @$username."
                                 toast("Paired!")
                                 refreshStatus()
@@ -876,9 +958,11 @@ class MainActivity : Activity() {
                             return@thread
                         }
                         else -> runOnUiThread {
-                            pairingLabel.text = "Pairing code: $code\n" +
+                            pairingLabel.text = "Pairing code: " +
+                                (if (pairingRevealed) pendingPairingCode
+                                 else SecretMask.DOTS) + "\n" +
                                 "That code didn't match. Send the exact code " +
-                                "above to your bot."
+                                "above to your bot (Reveal pairing code to see it)."
                         }
                     }
                 }
@@ -892,6 +976,15 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderPairingLabel() {
+        if (pendingPairingCode.isEmpty()) return
+        pairingLabel.text = "Pairing code: " +
+            (if (pairingRevealed) pendingPairingCode else SecretMask.DOTS) +
+            "\nSend that exact code to your bot in Telegram within " +
+            "5 minutes." +
+            if (pairingRevealed) "" else " Tap Reveal pairing code to see it."
+    }
+
     private fun cancelPairing() {
         if (!pairingActive) {
             toast("No pairing in progress.")
@@ -899,11 +992,15 @@ class MainActivity : Activity() {
         }
         pairing.cancel()
         pairingActive = false
+        pendingPairingCode = ""
+        pairingRevealed = false
         pairingLabel.text = "Pairing cancelled. Existing pairing (if any) is unchanged."
     }
 
     private fun finishPairing(restartBridge: Boolean) {
         pairingActive = false
+        pendingPairingCode = ""
+        pairingRevealed = false
         if (restartBridge && prefs.serviceEnabled) {
             runOnUiThread { BridgeService.start(this) }
         }
@@ -1151,11 +1248,18 @@ class MainActivity : Activity() {
         val token = ApiAuth.generateToken()
         prefs.phoneApiTokenHash = ApiAuth.hashToken(token)
         shownApiToken = token
-        apiTokenLabel.text = "Token (shown ONCE — copy it into Command " +
-            "Center Settings on your Mac now):\n$token"
+        apiTokenRevealed = false
+        renderApiTokenLabel()
         PhoneApi.refresh(this)
         refreshStatus()
         toast("New API token generated. Old token revoked.")
+    }
+
+    private fun renderApiTokenLabel() {
+        if (shownApiToken.isBlank()) return
+        apiTokenLabel.text = "Token (shown ONCE — copy it into Command " +
+            "Center Settings on your Mac now):\n" +
+            if (apiTokenRevealed) shownApiToken else SecretMask.DOTS
     }
 
     private fun copyApiToken() {
@@ -1203,8 +1307,11 @@ class MainActivity : Activity() {
     private fun relayTopicText(): String {
         val topic = prefs.relayTopic
         return if (RelayTopic.isValid(topic))
-            "Relay topic: $topic\nGive this exact topic to Spark in chat, once."
-        else "No relay topic yet. Tap 'Create / show relay topic'."
+            "Relay topic: " +
+                (if (relayRevealed) topic else SecretMask.DOTS) +
+                "\nGive this exact topic to Spark in chat, once. " +
+                "Copy works without revealing it."
+        else "No relay topic yet. Tap 'Create relay topic'."
     }
 
     private fun showRelayTopic() {
@@ -1217,6 +1324,7 @@ class MainActivity : Activity() {
                 return
             }
         }
+        relayRevealed = false
         relayTopicLabel.text = relayTopicText()
     }
 
@@ -1235,6 +1343,7 @@ class MainActivity : Activity() {
         try {
             prefs.relayTopic = RelayTopic.generate()
             prefs.relayLastSeenSec = 0L
+            relayRevealed = false
             relayTopicLabel.text = relayTopicText()
             toast("New relay topic created. Give Spark the new one — " +
                 "the old topic no longer works.")

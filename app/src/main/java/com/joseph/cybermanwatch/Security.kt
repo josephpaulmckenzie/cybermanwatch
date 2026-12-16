@@ -204,3 +204,22 @@ object ReplyPolicy {
     fun isExpired(postedAtMs: Long, nowMs: Long): Boolean =
         postedAtMs <= 0 || nowMs - postedAtMs > MAX_AGE_MS
 }
+
+/**
+ * Secret display masking (v2.0.5). Screenshots are allowed again
+ * (Joseph's call), so every secret renders as fixed dots by default
+ * and is only revealed on an explicit tap, auto-remasking after
+ * [REVEAL_MS] or when the screen pauses. Fixed dot count so the mask
+ * doesn't leak the secret's length.
+ */
+object SecretMask {
+    const val REVEAL_MS = 15_000L
+    const val DOTS = "••••••••••••"
+
+    /** Masked form of a secret; empty stays empty (nothing to hide). */
+    fun mask(secret: String): String = if (secret.isEmpty()) "" else DOTS
+
+    /** "Label: ••••" line, or [emptyText] when there is no secret. */
+    fun labeled(label: String, secret: String, emptyText: String): String =
+        if (secret.isEmpty()) emptyText else "$label: $DOTS"
+}
