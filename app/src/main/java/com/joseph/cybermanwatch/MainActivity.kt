@@ -53,6 +53,12 @@ class MainActivity : Activity() {
     private lateinit var macTokenField: EditText
     private lateinit var macStatusLabel: TextView
     private lateinit var relayTopicLabel: TextView
+    private lateinit var apiStatusLabel: TextView
+    private lateinit var apiTokenLabel: TextView
+    private var shownApiToken: String = ""
+    private lateinit var serverHostField: EditText
+    private lateinit var serverPortField: EditText
+    private lateinit var serverStatusLabel: TextView
     private lateinit var bridgePill: TextView
     private lateinit var accessPill: TextView
     private val pairing = PairingManager()
@@ -531,6 +537,79 @@ class MainActivity : Activity() {
             addView(macStatusLabel)
         })
 
+        // ---- Command Center phone API (v1.9) --------------------------
+        root.addView(card("▦", "Command Center (optional)",
+            "Control this phone from your Mac") {
+            addView(bodyText(
+                "Lets Cyberman Command Center on your Mac drive this " +
+                    "phone over your home Wi-Fi: battery, ring, photo, " +
+                    "lights, music, texts, clipboard, Spark. LAN ONLY — " +
+                    "plain HTTP with a token, same trust model as the " +
+                    "CybermanMac agent. Never port-forward port 8770. " +
+                    "Off by default; only runs while the bridge runs. " +
+                    "Generate a token here (shown once — only its hash " +
+                    "is stored), then paste this phone's IP + the token " +
+                    "into Command Center Settings on your Mac. " +
+                    "Regenerating revokes the old token."
+            ))
+            addView(styleCheck(CheckBox(this@MainActivity).apply {
+                text = "Enable phone API on port 8770"
+                isChecked = prefs.phoneApiEnabled
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.phoneApiEnabled = checked
+                    PhoneApi.refresh(this@MainActivity)
+                    refreshStatus()
+                }
+            }))
+            apiStatusLabel = infoBlock("", mono = true, size = 13.5f)
+            addView(apiStatusLabel)
+            apiTokenLabel = infoBlock(
+                if (prefs.phoneApiTokenHash.isBlank())
+                    "No token yet. Tap Generate token."
+                else "Token already generated (shown only once, at " +
+                    "generation). Generate again to replace it — the " +
+                    "old token stops working immediately.",
+                mono = true, size = 13.5f
+            )
+            addView(apiTokenLabel)
+            addView(primaryButton("Generate token") { generateApiToken() })
+            addView(secondaryButton("Copy shown token") { copyApiToken() })
+        })
+
+        // ---- CybermanServer (v1.9) ------------------------------------
+        root.addView(card("🖥", "CybermanServer (optional)",
+            "Jailbroken iPhone 7 from your wrist") {
+            addView(bodyText(
+                "Send 'server status' or 'server files' to your bot and " +
+                    "the phone asks your CybermanServer (jailbroken " +
+                    "iPhone 7 dashboard) for battery/uptime/storage and " +
+                    "its hosted files. LAN only; the server IP can " +
+                    "change when it rejoins Wi-Fi — update it here if " +
+                    "'server status' says it can't reach it."
+            ))
+            serverHostField = input(
+                "CybermanServer IP (e.g. 192.168.254.82)",
+                InputType.TYPE_CLASS_TEXT,
+                prefs.serverHost
+            )
+            addView(serverHostField)
+            serverPortField = input(
+                "Port (8000)",
+                InputType.TYPE_CLASS_NUMBER,
+                prefs.serverPort.toString()
+            )
+            addView(serverPortField)
+            addView(primaryButton("Save CybermanServer settings") {
+                saveServerSettings()
+            })
+            addView(secondaryButton("Test CybermanServer") { testServer() })
+            serverStatusLabel = infoBlock(
+                "Saved address: ${prefs.serverHost}:${prefs.serverPort}. " +
+                    "Then dictate 'server status' in Mercury."
+            )
+            addView(serverStatusLabel)
+        })
+
         // ---- Talk to Spark --------------------------------------------
         root.addView(card("✦", "Talk to Spark (optional)", "Ask Spark from your wrist") {
             addView(bodyText(
@@ -580,6 +659,7 @@ class MainActivity : Activity() {
                     "text <name> <message> — send text (yes/no first)\n" +
                     "text reply <message> — answer last texter\n" +
                     "battery — phone + Mac charge\n" +
+                    "server status · server files — CybermanServer\n" +
                     "spark <message> — ask Spark\n" +
                     "status · help",
                 mono = true, size = 13.5f
@@ -868,7 +948,20 @@ class MainActivity : Activity() {
                         "PARTLY granted — tap Grant SMS + contacts above"
                     else -> "not granted (optional, for texts)"
                 }
-            )
+            ).append("\n")
+            append("Command Center API: ")
+                .append(PhoneApi.statusText(this@MainActivity))
+        }
+        if (::apiStatusLabel.isInitialized) {
+            apiStatusLabel.text = buildString {
+                append("Phone IP: ")
+                    .append(PhoneApi.lanIpv4() ?: "unknown (join Wi-Fi)")
+                    .append("\n")
+                append("API: ").append(PhoneApi.statusText(this@MainActivity))
+                PhoneApi.lastError?.let {
+                    if (!PhoneApi.isRunning) append("\nLast error: ").append(it)
+                }
+            }
         }
     }
 
@@ -981,6 +1074,59 @@ class MainActivity : Activity() {
                     is MacResult.Photo -> "Mac answered with a photo (unexpected)."
                 }
             }
+        }
+    }
+
+    private fun generateApiToken() {
+        val token = ApiAuth.generateToken()
+        prefs.phoneApiTokenHash = ApiAuth.hashToken(token)
+        shownApiToken = token
+        apiTokenLabel.text = "Token (shown ONCE — copy it into Command " +
+            "Center Settings on your Mac now):\n$token"
+        PhoneApi.refresh(this)
+        refreshStatus()
+        toast("New API token generated. Old token revoked.")
+    }
+
+    private fun copyApiToken() {
+        if (shownApiToken.isBlank()) {
+            toast("Generate a token first — it's only shown once.")
+            return
+        }
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText(
+                "CybermanWatch Command Center token", shownApiToken)
+        )
+        toast("Token copied. Paste it into Command Center on your Mac.")
+    }
+
+    private fun saveServerSettings(): Boolean {
+        val host = serverHostField.text.toString().trim()
+        val port = serverPortField.text.toString().trim().toIntOrNull() ?: 8000
+        if (host.isBlank()) {
+            toast("Enter the CybermanServer IP first.")
+            return false
+        }
+        if (port !in 1..65535) {
+            toast("Port must be 1-65535 (dashboard default is 8000).")
+            return false
+        }
+        prefs.serverHost = host
+        prefs.serverPort = port
+        serverStatusLabel.text = "Saved: $host:$port. " +
+            "Dictate 'server status' in Mercury to test from the wrist."
+        toast("CybermanServer settings saved.")
+        return true
+    }
+
+    private fun testServer() {
+        if (!saveServerSettings()) return
+        serverStatusLabel.text = "Asking CybermanServer…"
+        thread {
+            val result = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+                .statusText()
+            runOnUiThread { serverStatusLabel.text = result }
         }
     }
 

@@ -54,6 +54,25 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.9.0:** just install it over 1.8.0 — same signing
+> key, no uninstall, settings/pairing carry over, no Mac agent
+> change needed. New: **Command Center phone API** — a
+> token-authenticated LAN HTTP server on port 8770 (default OFF;
+> enable it in the new **Command Center** card, generate a token
+> shown once — only its hash is stored — and paste phone IP + token
+> into Command Center on your Mac) so the Mac can drive battery,
+> ring, photo, lights, music, texts (send still refuses without
+> explicit confirmation), clipboard/clips and Spark. LAN ONLY,
+> plain HTTP + token like the CybermanMac agent: never
+> port-forward 8770. Failed logins rate-limit into a 5-minute
+> lockout, surfaced in the app and `status`. There is no
+> shell/terminal endpoint, ever. Also new: **CybermanServer from
+> your wrist** — `server status` / `server files` ask your
+> jailbroken iPhone 7 dashboard (address in the new
+> **CybermanServer** card, default 192.168.254.82:8000) for
+> battery/health/uptime/storage and hosted files; main menu
+> appends **10 🖥 Server** (nothing renumbered).
+>
 > **Upgrading to 1.8.0:** just install it over 1.7.1 — same signing
 > key, no uninstall, settings/pairing carry over, no Mac agent
 > change needed. New: **Clipboard Time Machine**. Every clip that
@@ -308,6 +327,11 @@ Messages from anyone else who finds your bot are ignored.
   replies to the last notification, unchanged.
   Needs the one-time SMS + contacts grant in Step 3 (sideloaded
   apps may need *Allow restricted settings* first).
+- `server status` (or just `server`) — CybermanServer battery/
+  health/cycles, uptime, storage, load. `server files` — files
+  hosted on it. Dictation works ("Server, status."). Needs the
+  server running v3 (server-v3.py) on the same Wi-Fi; address is
+  set in the CybermanServer card.
 
 ### 5b. AiDot lights (optional, new in 1.1)
 Controls AiDot Wi-Fi bulbs (e.g. Wi-Fi RGBW A19 2nd Gen) directly over
@@ -369,6 +393,29 @@ anyone who learns it can read your Spark messages and post fake
 replies. Treat it like a password, never send passwords/secrets
 through `spark`, and tap **Regenerate relay topic** if it leaks
 (then give Spark the new topic; the old one stops working).
+
+### 5e. Command Center phone API (optional, new in 1.9)
+Lets Cyberman Command Center on your Mac control this phone.
+1. In CybermanWatch, scroll to **Command Center**, tick
+   **Enable phone API on port 8770**, tap **Generate token**.
+   The token is shown **once** (only its SHA-256 hash is stored);
+   copy it immediately. Generating again revokes the old token.
+2. In Command Center on your Mac → Settings, paste the **phone IP**
+   shown in the card + the token → Save.
+3. The API only runs while the bridge runs. Phone and Mac must be
+   on the same Wi-Fi. **LAN only — never port-forward port 8770.**
+   Plain HTTP + Bearer token, same trust model as the CybermanMac
+   agent; 10 failed logins in a minute lock it for 5 minutes.
+   Texting from the Mac still requires the confirm dialog there,
+   and the phone independently refuses any send without
+   `confirmed:true`. No shell endpoint exists.
+
+### 5f. CybermanServer (optional, new in 1.9)
+Your jailbroken iPhone 7 dashboard (server-v3.py) from the wrist:
+`server status`, `server files`, or menu → 10 Server. Set its IP
+in the **CybermanServer** card if it changes (default
+192.168.254.82:8000) and tap **Test CybermanServer**. LAN only —
+never port-forward the server either.
 
 ### 6. Cancel the Merge trial
 Once CybermanWatch is buzzing your wrist reliably for a day or two, cancel
@@ -450,9 +497,12 @@ machine, and v1.7 clock-time light scheduling incl.
 passed-time rollover, v1.7.1 play-by-artist parsing
 (play query vs filler/resume, volume phrases), and v1.8
 clipboard-history logic (cap/dedupe/search/restore parsing,
-pick/clear session, SMS-vs-clips-vs-menu follow-up priority)
-— 203 tests.
-Version 1.8.0
-(versionCode 16), signed with the preserved key at
+pick/clear session, SMS-vs-clips-vs-menu follow-up priority),
+v1.9 phone-API auth/hash/lockout/routing/confirmed-send refusal/
+lights+music mapping, and CybermanServer command parsing +
+status/files JSON formatting
+— 224 tests.
+Version 1.9.0
+(versionCode 17), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not
 delete that keystore.

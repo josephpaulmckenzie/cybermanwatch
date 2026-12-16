@@ -51,6 +51,9 @@ class BridgeService : Service() {
             prefs.isConfigured() &&
                 TelegramApi(prefs.botToken).sendPhoto(prefs.chatId, jpeg, caption)
         }
+        // Command Center phone API (v1.9) shares this handler; it only
+        // actually listens while the bridge runs + toggle is on.
+        PhoneApi.registerHandler(this, handler)
         // Warm the AiDot cache in the background so the first lights
         // command doesn't pay the cold cloud-login cost.
         AiDotController.prewarm(this)
@@ -72,6 +75,9 @@ class BridgeService : Service() {
             worker = thread(name = "bridge-poll", isDaemon = true) { pollLoop(gen) }
             relayWorker = thread(name = "spark-relay", isDaemon = true) { relayLoop(gen) }
             batteryWorker = thread(name = "battery-guardian", isDaemon = true) { batteryLoop(gen) }
+            // Start the phone API if Joseph enabled it (no-op if off;
+            // bind failure is recorded, never crashes the bridge).
+            PhoneApi.refresh(this)
             // Re-arm a persisted lights timer (fires at once if overdue).
             LightScheduler.rearmOnBridgeStart(this)
             // Register the bot command list (fire-and-forget) so clients
@@ -98,6 +104,7 @@ class BridgeService : Service() {
         worker?.interrupt()
         relayWorker?.interrupt()
         batteryWorker?.interrupt()
+        PhoneApi.unregisterHandler()
         try { handler.shutdown() } catch (e: Exception) { }
         super.onDestroy()
     }
@@ -182,6 +189,8 @@ class BridgeService : Service() {
                     if (ntfyTimeSec > maxSeen) maxSeen = ntfyTimeSec
                     if (!deduper.firstSeen(msg.id)) continue
                     if (!running || gen != generation) break
+                    // Remember for Command Center reply polling too.
+                    SparkReplyStore.put(msg.id, msg.text)
                     TelegramApi(prefs.botToken)
                         .sendMessage(prefs.chatId, "✨ Spark: ${msg.text}")
                 }

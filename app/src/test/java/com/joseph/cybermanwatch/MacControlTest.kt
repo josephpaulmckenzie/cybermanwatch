@@ -570,9 +570,10 @@ class MacControlTest {
     // agent is plain HTTP on the LAN, targetSdk is 34, and the
     // manifest had no usesCleartextTraffic, so Android blocked every
     // request before it left the phone. These tests pin the fix and
-    // the invariant that makes the global flag safe: MacControl's LAN
-    // URL is the only http:// URL the app constructs; everything else
-    // is hardcoded https://.
+    // the invariant that makes the global flag safe: the only http://
+    // URLs the app constructs are home-LAN ones (MacControl's agent,
+    // CybermanServer status/files, PhoneApi status text); everything
+    // off-LAN is hardcoded https://.
 
     /** Locate a project file from wherever the test JVM was launched. */
     private fun projectFile(vararg relPaths: String): File {
@@ -600,7 +601,7 @@ class MacControlTest {
             manifest.contains("android:usesCleartextTraffic=\"true\""))
     }
 
-    @Test fun onlyMacControlConstructsHttpUrls() {
+    @Test fun onlyLanCodeConstructsHttpUrls() {
         val manifest = projectFile(
             "app/src/main/AndroidManifest.xml",
             "src/main/AndroidManifest.xml")
@@ -611,7 +612,9 @@ class MacControlTest {
         assertTrue("expected Kotlin sources in $javaRoot",
             sources.size >= 10)
         for (src in sources) {
-            if (src.name == "MacControl.kt") continue
+            if (src.name in setOf(
+                    "MacControl.kt", "CybermanServer.kt", "PhoneApi.kt")
+            ) continue
             // Strip comments so doc mentions of http:// don't count;
             // only string literals that build a URL matter. The
             // "mac open" http:// check lives in MacControl itself.
@@ -625,7 +628,7 @@ class MacControlTest {
                 .joinToString("\n")
             assertFalse(
                 "${src.name} constructs an http:// URL; cleartext " +
-                    "must stay confined to MacControl's LAN agent",
+                    "must stay confined to home-LAN code",
                 code.contains("\"http://"))
         }
     }

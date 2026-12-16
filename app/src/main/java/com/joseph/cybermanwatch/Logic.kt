@@ -6,7 +6,7 @@ enum class Command {
     PAUSE, PLAY, PLAY_SEARCH, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
-    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, UNKNOWN
+    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, SERVER, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -150,6 +150,10 @@ object CommandParser {
             // punctuation/case preserved; confirmation happens later.
             "text", "sms" -> ParsedCommand(Command.TEXT, DictationText.freeText(rest))
             "texts" -> ParsedCommand(Command.TEXTS, DictationText.freeText(rest).trimEnd('.', '!', '?'))
+            // CybermanServer (v1.9): "server status" / "server files",
+            // dictation punctuation normalized ("Server, status.").
+            "server", "cybermanserver" ->
+                ParsedCommand(Command.SERVER, DictationText.structuredArg(rest))
             "ask" -> ParsedCommand(Command.SPARK, askSparkMessage(rest))
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
@@ -314,7 +318,8 @@ object Menu {
             act("✨ Spark", screen, "spark"),
             act("📷 Photo", screen, "photo"),
             act("🔋 Battery", screen, "battery"),
-            act("💬 Texts", screen, "texts")
+            act("💬 Texts", screen, "texts"),
+            act("🖥 Server", screen, "server status")
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -450,6 +455,7 @@ object BotCommands {
         "texts" to "Read latest texts",
         "clip" to "Put text on phone clipboard",
         "clips" to "Clipboard history (clips, clips <word>)",
+        "server" to "CybermanServer status / server files",
         "status" to "Bridge status",
         "help" to "All commands"
     )

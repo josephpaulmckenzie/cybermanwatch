@@ -195,6 +195,32 @@ class Prefs(context: Context) {
             }
         }
 
+    // --- Command Center phone API (v1.9, LAN only, default OFF) ---
+
+    var phoneApiEnabled: Boolean
+        get() = sp.getBoolean(KEY_PHONE_API_ENABLED, false)
+        set(value) = sp.edit().putBoolean(KEY_PHONE_API_ENABLED, value).apply()
+
+    /**
+     * SHA-256 hash of the Command Center API token — the token itself
+     * is shown once at generation and never stored. Regenerating
+     * replaces the hash, which revokes the old token.
+     */
+    var phoneApiTokenHash: String
+        get() = sp.getString(KEY_PHONE_API_TOKEN_HASH, "") ?: ""
+        set(value) { sp.edit().putString(KEY_PHONE_API_TOKEN_HASH, value).commit() }
+
+    // --- CybermanServer (jailbroken iPhone 7, LAN only) ---
+
+    var serverHost: String
+        get() = sp.getString(KEY_SERVER_HOST, DEFAULT_SERVER_HOST)
+            ?: DEFAULT_SERVER_HOST
+        set(value) = sp.edit().putString(KEY_SERVER_HOST, value.trim()).apply()
+
+    var serverPort: Int
+        get() = sp.getInt(KEY_SERVER_PORT, 8000)
+        set(value) = sp.edit().putInt(KEY_SERVER_PORT, value).apply()
+
     // --- AES-GCM via AndroidKeyStore (see SecretBox) ---
 
     /**
@@ -276,5 +302,10 @@ class Prefs(context: Context) {
         private const val KEY_BATTERY_ALERTED_20 = "battery_alerted_20"
         private const val KEY_BATTERY_ALERTED_10 = "battery_alerted_10"
         private const val KEY_CLIP_HISTORY = "clip_history_enc"
+        private const val KEY_PHONE_API_ENABLED = "phone_api_enabled"
+        private const val KEY_PHONE_API_TOKEN_HASH = "phone_api_token_hash"
+        private const val KEY_SERVER_HOST = "cybermanserver_host"
+        private const val KEY_SERVER_PORT = "cybermanserver_port"
+        const val DEFAULT_SERVER_HOST = "192.168.254.82"
     }
 }

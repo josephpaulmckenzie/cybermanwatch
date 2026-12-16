@@ -64,6 +64,7 @@ class CommandHandler(private val context: Context) {
                 Command.BATTERY -> battery()
                 Command.TEXT -> text(parsed.argument)
                 Command.TEXTS -> texts(parsed.argument)
+                Command.SERVER -> server(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
@@ -549,6 +550,51 @@ class CommandHandler(private val context: Context) {
         else "📷 Took the photo but sending it to Telegram failed. Try 'photo' again."
     }
 
+    /**
+     * Raw JPEG capture for the Command Center phone API (v1.9).
+     * Throws IllegalStateException with a plain-language message when
+     * permission is missing or capture fails. Blocking; background
+     * thread only (the API server thread).
+     */
+    fun capturePhotoBytes(front: Boolean): ByteArray {
+        if (!CameraCapture.hasPermission(context)) {
+            throw IllegalStateException(
+                "camera permission not granted yet — open CybermanWatch " +
+                    "on the phone, Step 3 — Permissions, Grant camera access")
+        }
+        try { beforePhoto?.invoke() } catch (e: Exception) { }
+        return try {
+            CameraCapture.capture(context, front)
+        } catch (e: SecurityException) {
+            throw IllegalStateException(
+                "camera permission was denied — grant it in " +
+                    "CybermanWatch Step 3 — Permissions")
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "photo failed (${e.message ?: e.javaClass.simpleName}); " +
+                    "is another app using the camera?")
+        }
+    }
+
+    /** Current track title for the phone API, or null. */
+    fun nowPlayingTitle(): String? =
+        activeController()?.metadata
+            ?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?.takeIf { it.isNotBlank() }
+
+    // --- v1.9: CybermanServer (jailbroken iPhone 7) from the wrist ---
+
+    private fun server(arg: String): String {
+        val prefs = Prefs(context)
+        val client = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+        return when (val parsed = ServerCommandParse.parse(arg)) {
+            ServerCommandParse.Parsed.Status -> client.statusText()
+            ServerCommandParse.Parsed.Files -> client.filesText()
+            ServerCommandParse.Parsed.Help -> ServerCommandParse.USAGE
+            is ServerCommandParse.Parsed.Invalid -> parsed.message
+        }
+    }
+
     private fun battery(): String {
         val phone = PhoneBattery.read(context)
         val prefs = Prefs(context)
@@ -721,6 +767,11 @@ class CommandHandler(private val context: Context) {
                 if (RelayTopic.isValid(prefs.relayTopic)) "ready (spark <message>)"
                 else "not set up"
             ).append("\n")
+            append("Command Center API: ")
+                .append(PhoneApi.statusText(context)).append("\n")
+            append("CybermanServer: ").append(prefs.serverHost)
+                .append(":").append(prefs.serverPort)
+                .append(" (send 'server status')\n")
             LightScheduler.timerStatus(context)?.let { append(it).append("\n") }
             if (!nowPlaying.isNullOrBlank()) append("Now playing: ").append(nowPlaying)
             else append("Nothing playing.")
@@ -766,6 +817,8 @@ texts — read latest texts
 texts <name> — thread with someone
 text <name/number> <message> — send a text (asks yes/no first)
 text reply <message> — answer last texter (asks yes/no first)
+server status — CybermanServer battery/uptime/storage
+server files — files hosted on CybermanServer
 spark <message> — ask Spark from your wrist
 status
 help"""

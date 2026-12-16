@@ -157,12 +157,19 @@ class RelayClient(
     private val base: String = baseUrl.trimEnd('/')
 
     /** POST [text] to the up channel. True on any 2xx response. */
-    fun sendToSpark(text: String): Boolean {
+    fun sendToSpark(text: String): Boolean =
+        sendToSpark(text, RelayCodec.newId())
+
+    /**
+     * POST [text] with a caller-chosen [id] (Command Center API reply
+     * polling matches Spark's reply by this id). True on any 2xx.
+     */
+    fun sendToSpark(text: String, id: String): Boolean {
         var conn: HttpURLConnection? = null
         return try {
             val body = RelayCodec.encode(
                 RelayMessage(
-                    id = RelayCodec.newId(),
+                    id = id,
                     text = text,
                     tsMs = System.currentTimeMillis(),
                 )
