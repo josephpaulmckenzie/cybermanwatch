@@ -647,6 +647,11 @@ object PhoneApiDispatch {
             "armed" to s.armed,
             "live" to s.live,
             "front" to s.front,
+            "armedFront" to s.armedFront,
+            "liveFront" to s.liveFront,
+            "liveFacing" to if (s.liveFront) "front" else "rear",
+            "armedFacing" to if (s.armedFront) "front" else "rear",
+            "motionPaused" to s.motionPaused,
             "sensitivity" to s.sensitivity.name.lowercase(),
             "sessionRunning" to s.sessionRunning,
             "arming" to s.arming,
@@ -683,7 +688,14 @@ object PhoneApiDispatch {
     private fun cameraStart(
         context: Context, handler: CommandHandler, body: Map<String, Any?>
     ): ApiResponse {
-        val front = body["front"] == true
+        // Accept {"facing":"front"|"rear"} or legacy {"front":bool}.
+        // Live facing never changes the armed facing (v2.0.3).
+        val facingRaw = body["facing"].asStr()
+        val front = if (facingRaw != null) {
+            LiveFacingPolicy.parseFacing(facingRaw)
+                ?: return ApiResponse.error(400,
+                    "facing must be \"front\" or \"rear\"")
+        } else body["front"] == true
         try { handler.beforePhoto?.invoke() } catch (e: Exception) { }
         val err = SecurityCamera.startLive(context, front)
         return if (err != null) ApiResponse.error(400, err)

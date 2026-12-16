@@ -236,7 +236,7 @@ class SecurityCameraTest {
             lastError = null, lastAlertNote = null)
         assertTrue(off.format().contains("off"))
         val armed = off.copy(
-            armed = true, front = true, sessionRunning = true,
+            armed = true, front = true, armedFront = true, liveFront = true, sessionRunning = true,
             alertCount = 3, lastMotionAtMs = 1_700_000_000_000)
         val text = armed.format(nowMs = 1_700_000_000_000 + 5 * 60_000)
         assertTrue(text, text.contains("ARMED"))
@@ -352,5 +352,27 @@ class SecurityCameraTest {
                 CameraErrors.message(code).contains(code.toString()))
         }
         assertTrue(CameraErrors.message(99).contains("99"))
+    }
+
+    @Test fun liveFacingSeparateFromArmed() {
+        // Armed rear + live front: session front, motion paused.
+        assertTrue(LiveFacingPolicy.sessionFront(true,false,true,true))
+        assertTrue(LiveFacingPolicy.motionPaused(true,false,true,true))
+        // Same facing: motion keeps running during live view.
+        assertFalse(LiveFacingPolicy.motionPaused(true,true,true,true))
+        assertFalse(LiveFacingPolicy.sessionFront(true,false,false,true))
+        assertEquals(true, LiveFacingPolicy.parseFacing("front"))
+        assertEquals(false, LiveFacingPolicy.parseFacing(" Rear "))
+        assertEquals(false, LiveFacingPolicy.parseFacing("back"))
+        assertNull(LiveFacingPolicy.parseFacing("sideways"))
+        val st = SecurityCameraStatus(
+            armed=true, live=true, front=true,
+            sensitivity=Sensitivity.MEDIUM, sessionRunning=true,
+            lastMotionAtMs=0, alertCount=0, lastError=null,
+            lastAlertNote=null, armedFront=false, liveFront=true)
+        assertTrue(st.motionPaused)
+        val text = st.format()
+        assertTrue(text, text.contains("motion paused"))
+        assertTrue(text, text.contains("live view (front)"))
     }
 }

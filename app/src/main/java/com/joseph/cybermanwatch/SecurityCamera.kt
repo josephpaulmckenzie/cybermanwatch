@@ -272,6 +272,25 @@ object CameraRecovery {
     }
 }
 
+/** v2.0.3: armed facing and live-view facing are separate. Live view
+ * borrows the single camera session; if it views the other camera
+ * while armed, motion is honestly paused (not silently re-aimed)
+ * and the armed facing resumes when live view stops. */
+object LiveFacingPolicy {
+    fun sessionFront(armed: Boolean, armedFront: Boolean,
+                     live: Boolean, liveFront: Boolean): Boolean =
+        if (live) liveFront else armedFront
+    fun motionPaused(armed: Boolean, armedFront: Boolean,
+                     live: Boolean, liveFront: Boolean): Boolean =
+        armed && live && liveFront != armedFront
+    /** Parse API facing: "front"/"rear"/"back", null if absent/bad. */
+    fun parseFacing(v: String?): Boolean? = when (v?.trim()?.lowercase()) {
+        "front", "selfie" -> true
+        "rear", "back" -> false
+        else -> null
+    }
+}
+
 data class SecurityCameraStatus(
     val armed: Boolean,
     val live: Boolean,
@@ -283,23 +302,37 @@ data class SecurityCameraStatus(
     val lastError: String?,
     val lastAlertNote: String?,
     val arming: Boolean = false,
-    val lastFrameAtMs: Long = 0
+    val lastFrameAtMs: Long = 0,
+    val armedFront: Boolean = front,
+    val liveFront: Boolean = front
 ) {
+    val motionPaused: Boolean get() =
+        LiveFacingPolicy.motionPaused(armed, armedFront, live, liveFront)
+    fun facingLabel(f: Boolean) = if (f) "front" else "rear"
+
     fun format(nowMs: Long = System.currentTimeMillis()): String = buildString {
         append("📹 Security camera: ")
         append(
             when {
-                armed && sessionRunning ->
-                    "ARMED (${if (front) "front" else "back"} camera, " +
+                armed && sessionRunning && !motionPaused ->
+                    "ARMED (${facingLabel(armedFront)} camera, " +
                         "${sensitivity.name.lowercase()} sensitivity)"
-                armed -> "ARMING… (${if (front) "front" else "back"} " +
+                armed && motionPaused ->
+                    "ARMED (${facingLabel(armedFront)} camera) — motion " +
+                        "paused while live view uses the " +
+                        "${facingLabel(liveFront)} camera"
+                armed -> "ARMING… (${facingLabel(armedFront)} " +
                     "camera, retrying — not watching yet)"
-                live && sessionRunning -> "live view only (not armed)"
-                live -> "live view starting… (retrying)"
+                live && sessionRunning ->
+                    "live view only (${facingLabel(liveFront)} camera, not armed)"
+                live -> "live view starting… (${facingLabel(liveFront)} camera, retrying)"
                 else -> "off"
             }
         )
-        if (live && armed) append(" + live view")
+        if (live && armed) append(" + live view (${facingLabel(liveFront)})")
+        if (motionPaused) append(
+            "\nStop live view and motion watching resumes on the " +
+                "${facingLabel(armedFront)} camera.")
         append("\nMotion alerts sent: ").append(alertCount)
         if (lastMotionAtMs > 0) {
             append("\nLast motion: ").append(timeLabel(lastMotionAtMs))
@@ -345,7 +378,9 @@ object SecurityCamera {
 
     @Volatile private var armed = false
     @Volatile private var live = false
-    @Volatile private var front = false
+    @Volatile private var front = false // desired session facing
+    @Volatile private var armedFront = false
+    @Volatile private var liveFront = false
     @Volatile private var sensitivity = Sensitivity.MEDIUM
     @Volatile private var sessionRunning = false
     @Volatile private var opening = false
@@ -399,7 +434,8 @@ object SecurityCamera {
         armed, live, front, sensitivity, sessionRunning,
         lastMotionAtMs, alertCount, lastError, lastAlertNote,
         arming = (armed || live) && !sessionRunning,
-        lastFrameAtMs = lastFrameAtMs
+        lastFrameAtMs = lastFrameAtMs,
+        armedFront = armedFront, liveFront = liveFront
     )
 
     /**
@@ -420,8 +456,12 @@ object SecurityCamera {
         }
         synchronized(lock) {
             if (sens != null) sensitivity = sens
-            val facingChanged = sessionRunning && front != frontCamera
-            front = frontCamera
+            armedFront = frontCamera
+            // Live view keeps the session; motion pauses if facings differ.
+            val want = LiveFacingPolicy.sessionFront(
+                true, armedFront, live, liveFront)
+            val facingChanged = sessionRunning && front != want
+            front = want
             armed = true
             gate.reset()
             prevGrid = null
@@ -474,12 +514,11 @@ object SecurityCamera {
             val stale = sessionRunning && CameraRecovery.frameStale(
                 sessionStartedAtMs, lastFrameAtMs, now)
             val facingChanged = sessionRunning && front != frontCamera
+            // Never persist live facing over the armed facing.
+            liveFront = frontCamera
             front = frontCamera
-            if (armed) {
-                Prefs(context).cameraFront = frontCamera
-                prevGrid = null
-                gate.reset()
-            }
+            prevGrid = null
+            gate.reset()
             live = true
             lastLivePollMs = now
             if (facingChanged || stale) {
@@ -497,9 +536,33 @@ object SecurityCamera {
     }
 
     fun stopLive() {
-        synchronized(lock) {
-            live = false
-            if (!armed) stopSessionLocked()
+        val reopen = synchronized(lock) { endLiveLocked() }
+        if (reopen) reopenArmedSession()
+    }
+
+    /** Ends live view under [lock]. Returns true if the session must
+     * reopen on the armed facing (live was borrowing the other camera). */
+    private fun endLiveLocked(): Boolean {
+        if (!live) return false
+        live = false
+        prevGrid = null
+        gate.reset()
+        if (!armed) {
+            stopSessionLocked()
+            return false
+        }
+        val want = armedFront
+        val needsSwitch = front != want
+        front = want
+        if (needsSwitch) stopSessionLocked()
+        return needsSwitch
+    }
+
+    private fun reopenArmedSession() {
+        val context = appContext ?: return
+        thread(name = "seccam-reopen-armed", isDaemon = true) {
+            val err = ensureSession(context)
+            if (err != null) scheduleRetry()
         }
     }
 
@@ -616,12 +679,15 @@ object SecurityCamera {
                     watchdog = null
                     return
                 }
-                // Live idle expiry even if frames stalled.
-                if (live && !armed && now - lastLivePollMs > LIVE_IDLE_STOP_MS) {
-                    live = false
-                    stopSessionLocked()
-                    watchdog = null
-                    return
+                // Live idle expiry even if frames stalled. If armed,
+                // hand the session back to the armed facing.
+                if (live && now - lastLivePollMs > LIVE_IDLE_STOP_MS) {
+                    val reopen = endLiveLocked()
+                    if (!armed) {
+                        watchdog = null
+                        return
+                    }
+                    if (reopen) action = "retry"
                 }
                 if (opening) return@synchronized
                 if (sessionRunning &&
@@ -917,13 +983,9 @@ object SecurityCamera {
             lastFrameAtMs = now
             if (lastError != null) lastError = null // frames flowing: healed
             if (live && now - lastLivePollMs > LIVE_IDLE_STOP_MS) {
-                live = false
-                if (!armed) {
-                    handler?.post {
-                        synchronized(lock) { if (!armed && !live) stopSessionLocked() }
-                    }
-                    return
-                }
+                val reopen = synchronized(lock) { endLiveLocked() }
+                if (reopen) reopenArmedSession()
+                if (!armed) return
             }
             if (live) {
                 latestNv21 = toNv21(image)
@@ -931,6 +993,8 @@ object SecurityCamera {
                 frameSeq++
             }
             if (!armed) return
+            // Live view borrowing the other camera: motion paused.
+            if (LiveFacingPolicy.motionPaused(armed, armedFront, live, liveFront)) return
             if (now - lastSampleMs < SAMPLE_INTERVAL_MS) return
             lastSampleMs = now
             val plane = image.planes[0]
@@ -976,7 +1040,7 @@ object SecurityCamera {
         }
         lastAlertNote = "Last alert ${SecurityCameraStatus.timeLabel(atMs)}: $savedNote"
         val caption = "🚨 Motion detected — " +
-            "${if (front) "front" else "back"} camera, " +
+            "${if (armedFront) "front" else "rear"} camera, " +
             "${SecurityCameraStatus.timeLabel(atMs)}\n$savedNote"
         if (!prefs.isConfigured()) {
             lastError = "motion alert couldn't send: bot not configured"

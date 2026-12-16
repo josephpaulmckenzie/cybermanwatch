@@ -941,9 +941,11 @@ class CommandHandler(private val context: Context) {
             val cam = SecurityCamera.status()
             append("Security camera: ").append(
                 when {
-                    cam.armed -> "ARMED (${if (cam.front) "front" else "back"}, " +
-                        "${cam.alertCount} alerts; 'camera off' disarms)"
-                    cam.live -> "live view only"
+                    cam.armed -> "ARMED (${if (cam.armedFront) "front" else "rear"}" +
+                        (if (cam.motionPaused) ", motion paused — live view " +
+                            "on ${if (cam.liveFront) "front" else "rear"}" else "") +
+                        ", ${cam.alertCount} alerts; 'camera off' disarms)"
+                    cam.live -> "live view only (${if (cam.liveFront) "front" else "rear"})"
                     else -> "off ('camera arm' to start)"
                 }
             ).append("\n")
