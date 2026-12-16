@@ -223,6 +223,24 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             setLineSpacing(dp(3).toFloat(), 1f)
         }
 
+    /** Single-line text that shrinks to fit its column instead of
+     *  clipping (v2.1.3: header title/version clipped on Moto G). */
+    private fun fitText(s: String, maxSize: Float, minSize: Float,
+                        color: Int, bold: Boolean = false) =
+        text(s, maxSize, color, bold).apply {
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = null
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (Build.VERSION.SDK_INT >= 26) {
+                setAutoSizeTextTypeUniformWithConfiguration(
+                    minSize.toInt(), maxSize.toInt(), 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
+        }
+
     private fun btn(label: String, primary: Boolean = false,
                     onClick: () -> Unit) = Button(activity).apply {
         text = label
@@ -351,6 +369,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
             setPadding(dp(16), dp(18), dp(16), dp(20))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         // Header: icon + title + system pill (mockup).
@@ -359,16 +380,18 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 setImageResource(activity.resources.getIdentifier(
                     "cyberman_full", "drawable", activity.packageName))
                 contentDescription = "Cyberman"
-                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64))
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
                     .apply { rightMargin = dp(12) }
             },
             LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text("CYBERMAN", 25f, textMain, bold = true))
-                addView(text("COMMAND CENTER", 17f, accent, bold = true))
-                addView(text(
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(fitText("CYBERMAN", 25f, 16f, textMain, true))
+                addView(fitText("COMMAND CENTER", 17f, 12f, accent, true))
+                addView(fitText(
                     "CybermanWatch ${AppVersion.current(activity)}",
-                    13.5f, silver, bold = true))
+                    14f, 11f, silver, true))
                 systemPill = text("● CHECKING…", 13f, accent, bold = true)
                     .apply {
                         background = rounded(insetBg, 999, accent)
@@ -388,8 +411,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         })
 
         // Status pills.
-        val pillRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val pillRow = FlowLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -403,7 +425,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(8) }
+                ).apply { rightMargin = dp(8); bottomMargin = dp(8) }
             }
             pills[name] = pill
             pillRow.addView(pill)
@@ -447,19 +469,12 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 })
             }
             addView(row(lightsSeek, lightsPct))
-            val scenes = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            for (scene in listOf("Movie", "Night", "Focus",
-                "Sunrise", "Party")) {
-                scenes.addView(btn(scene) {
-                    lightsAction(scene.lowercase(Locale.US))
-                })
-            }
-            addView(android.widget.HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(scenes)
-            })
+            // Scene chips wrap to a second row instead of clipping
+            // Sunrise/Party off the right edge (v2.1.3).
+            addView(flow(*listOf("Movie", "Night", "Focus",
+                "Sunrise", "Party").map { scene ->
+                btn(scene) { lightsAction(scene.lowercase(Locale.US)) }
+            }.toTypedArray()))
         })
 
         // Music.
@@ -490,7 +505,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 progressTintList = ColorStateList.valueOf(accent)
                 thumbTintList = ColorStateList.valueOf(silver)
                 layoutParams = LinearLayout.LayoutParams(
-                    dp(110), ViewGroup.LayoutParams.WRAP_CONTENT)
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setOnSeekBarChangeListener(object :
                     SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(
@@ -506,13 +521,6 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                     }
                 })
             }
-            controls.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(text("Vol", 12f, textHint).apply {
-                    gravity = Gravity.END
-                })
-                addView(volumeSeek)
-            })
             addView(row(musicArt, LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -521,6 +529,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 addView(musicArtist)
                 addView(controls)
             }))
+            // Volume on its own full-width row; inside the controls
+            // row it was squeezed/clipped off the card (v2.1.3 audit).
+            addView(row(text("Vol", 12f, textHint), volumeSeek))
         })
 
         // Mac + Server side by side.
@@ -636,6 +647,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
 
         return ScrollView(activity).apply {
             setBackgroundColor(bg)
+            isFillViewport = true
             addView(root)
         }
     }
