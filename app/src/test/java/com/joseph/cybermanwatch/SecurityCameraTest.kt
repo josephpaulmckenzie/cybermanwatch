@@ -176,7 +176,8 @@ class SecurityCameraTest {
 
     @Test fun menuAppendsSecurityWithoutRenumbering() {
         val main = Menu.numberedEntries(MenuScreen.MAIN)
-        assertEquals(11, main.size)
+        // 12 since v2.1.9 appended Website Video; 1-11 unchanged.
+        assertEquals(12, main.size)
         // 1-10 exactly as v1.9.
         assertEquals(MenuChoice.Nav(MenuScreen.LIGHTS), Menu.resolveNumber(MenuScreen.MAIN, 1))
         assertEquals(MenuChoice.Action(MenuScreen.MAIN, "texts"), Menu.resolveNumber(MenuScreen.MAIN, 9))

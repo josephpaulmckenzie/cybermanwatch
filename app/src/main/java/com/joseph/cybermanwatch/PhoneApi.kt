@@ -143,7 +143,7 @@ enum class ApiRoute {
     CAMERA_ARM, CAMERA_DISARM, CAMERA_START, CAMERA_STOP,
     CAMERA_FRAME, CAMERA_STATUS, CAMERA_SENSITIVITY, NOTIFY,
     CAMERA_CAPTURE_MODE, CAMERA_ALERTS, CAMERA_ALERT,
-    MUSIC_NOWPLAYING
+    MUSIC_NOWPLAYING, VIDEO, VIDEO_NOWPLAYING
 }
 
 /**
@@ -194,6 +194,11 @@ object ApiRoutes {
             "/api/notify" -> if (write) ApiRoute.NOTIFY else null
             "/api/music/nowplaying" ->
                 if (read) ApiRoute.MUSIC_NOWPLAYING else null
+            // Website video (v2.1.9): control is POST-only, the
+            // browser-session snapshot is a read (GET or POST).
+            "/api/video" -> if (write) ApiRoute.VIDEO else null
+            "/api/video/nowplaying", "/api/video/status" ->
+                if (read) ApiRoute.VIDEO_NOWPLAYING else null
             else -> null
         }
     }
@@ -278,6 +283,28 @@ object ApiRoutes {
             }
             else -> null
         }
+    }
+
+    /**
+     * Strict website-video body (v2.1.9): only
+     * play/pause/toggle/volumeUp/volumeDown/setVolume pass
+     * (case-insensitive); setVolume needs a level 0-100. Anything
+     * else -> null so the handler 400s instead of guessing.
+     * Routes through the proven watch command (Command.VIDEO).
+     */
+    fun videoCommand(body: Map<String, Any?>): ParsedCommand? {
+        val action = VideoAction.fromWire(body["action"].asStr())
+            ?: return null
+        if (action == VideoAction.STATUS) return null
+        val level = if (action == VideoAction.SET_VOLUME) {
+            val pct = (body["level"] as? Number)?.toInt()
+                ?: body["level"].asStr()?.toIntOrNull()
+            if (pct == null || pct !in 0..100) return null
+            pct
+        } else null
+        return ParsedCommand(
+            Command.VIDEO,
+            VideoCommandParse.canonicalArg(action, level))
     }
 
     /** Parses a "• Name: on, 100%, 3000K" bulb status line. */
@@ -386,6 +413,12 @@ object PhoneApiDispatch {
                     linkedMapOf<String, Any?>(
                         "ok" to true,
                         "nowPlaying" to handler.nowPlayingMap(includeArt = true)))
+                ApiRoute.VIDEO -> video(handler, body)
+                ApiRoute.VIDEO_NOWPLAYING -> ApiResponse.json(200,
+                    linkedMapOf<String, Any?>(
+                        "ok" to true,
+                        "nowPlaying" to
+                            handler.nowPlayingMap(includeArt = false)))
             }
         } catch (e: Exception) {
             ApiResponse.error(500,
@@ -500,6 +533,20 @@ object PhoneApiDispatch {
             "ok" to true,
             "message" to text,
             "nowPlaying" to handler.nowPlayingTitle()
+        ))
+    }
+
+    private fun video(handler: CommandHandler,
+                      body: Map<String, Any?>): ApiResponse {
+        val command = ApiRoutes.videoCommand(body)
+            ?: return ApiResponse.error(400,
+                "unknown video action (play/pause/toggle/" +
+                    "volumeUp/volumeDown/setVolume + level 0-100)")
+        val text = synchronized(handler) { handler.execute(command) }
+        return ApiResponse.json(200, linkedMapOf<String, Any?>(
+            "ok" to true,
+            "message" to text,
+            "nowPlaying" to handler.nowPlayingMap(includeArt = false)
         ))
     }
 

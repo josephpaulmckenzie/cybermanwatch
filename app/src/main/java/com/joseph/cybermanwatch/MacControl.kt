@@ -63,6 +63,12 @@ object MacCommandParser {
         /** `mac clip restore <n>`: resolved to a history entry by
          *  CommandHandler (history lives on the phone), then set. */
         data class ClipboardRestore(val number: Int) : MacAction()
+        /** `mac video play|pause|toggle|volume up|down|status`
+         *  (v2.1.9): website video on the Mac, served by Command
+         *  Center's LAN endpoint — NOT the agent's /api/media
+         *  (Spotify/Music only). Resolved by CommandHandler. */
+        data class Video(val action: VideoAction,
+                         val level: Int? = null) : MacAction()
         data class Say(val text: String) : MacAction()
         data class Open(val target: String) : MacAction()
         data class Invalid(val message: String) : MacAction()
@@ -77,6 +83,8 @@ object MacCommandParser {
         "mac clipboard  (read Mac clipboard)\n" +
         "mac clip <text>  (set Mac clipboard)\n" +
         "mac clip restore <n>  (saved clip n -> Mac clipboard)\n" +
+        "mac video play / pause / toggle  (website video on Mac)\n" +
+        "mac video volume up / volume down / status\n" +
         "mac help"
 
     /**
@@ -123,6 +131,14 @@ object MacCommandParser {
                             "n on your Mac clipboard. Send 'clips' to see them.")
                     else -> MacAction.ClipboardRestore(n)
                 }
+            }
+            "video" -> when (val v = VideoCommandParse.parse(rest)) {
+                is VideoCommandParse.Parsed.Action ->
+                    MacAction.Video(v.action, v.level)
+                is VideoCommandParse.Parsed.Invalid ->
+                    MacAction.Invalid(
+                        "📺 Usage: mac video play / pause / toggle / " +
+                            "volume up / volume down / status\n$USAGE")
             }
             "say" ->
                 if (rest.isEmpty())
@@ -450,6 +466,14 @@ class MacClient(private val host: String,
                     doClipboardSet(action.text)
                 is MacCommandParser.MacAction.ClipboardRestore ->
                     MacResult.Text(MacCommandParser.USAGE) // resolved upstream
+                is MacCommandParser.MacAction.Video ->
+                    // Website video lives on Command Center's LAN
+                    // endpoint, not the agent; CommandHandler routes
+                    // it there before ever calling this client.
+                    MacResult.Text(
+                        "📺 Mac video goes through Command Center " +
+                            "on your Mac — make sure it's running, " +
+                            "then try 'mac video pause' again.")
                 else -> MacResult.Text(MacCommandParser.USAGE) // unreachable
             }
         } catch (e: UnknownHostException) {
@@ -714,8 +738,8 @@ class MacClient(private val host: String,
 }
 
 /**
- * Client for Command Center's LAN Mac-camera endpoint (CC v1.8.2,
- * port 8772, camera routes only). Auth is the CybermanMac pairing
+ * Client for Command Center's LAN endpoints (CC v1.8.2 Mac
+ * camera, v2.1.9 Mac website video; port 8772). Auth is the CybermanMac pairing
  * token the phone already holds; CC compares it in constant time
  * against the Mac token in its own settings.
  *
@@ -790,6 +814,45 @@ object MacCameraLanClient {
             CameraAlertsLogic.alertPath(name), null,
             readTimeoutMs = 30_000)
 
+    /**
+     * Mac website video (v2.1.9): POST /api/lan/video/mac
+     * {action:play|pause|toggle|volumeUp|volumeDown|setVolume,
+     * level?} -> {ok,action,frontmostApp,isBrowser,volume,method,
+     * message}; errors {ok:false,error}. Same :8772 + Mac-token
+     * auth as the camera routes. Unknown actions / bad levels are
+     * refused here, before any request is sent.
+     */
+    fun videoMac(host: String, token: String, action: String,
+                 level: Int? = null): Map<String, Any?> {
+        val body = videoBody(action, level)
+            ?: return failure(
+                "Unknown Mac video action '$action' (play/pause/" +
+                    "toggle/volumeUp/volumeDown/setVolume + level " +
+                    "0-100). Nothing was sent.")
+        return request(host, token, "POST", "/api/lan/video/mac",
+            body, feature = "Mac-video")
+    }
+
+    /** GET /api/lan/video/mac/status ->
+     *  {ok,frontmostApp,isBrowser,volume}. */
+    fun videoMacStatus(host: String,
+                       token: String): Map<String, Any?> =
+        request(host, token, "GET", "/api/lan/video/mac/status",
+            null, feature = "Mac-video")
+
+    /** Validated JSON body for [videoMac], or null when the action
+     *  is unknown or a setVolume level is missing/out of range.
+     *  Level is only sent for setVolume. */
+    internal fun videoBody(action: String, level: Int?): String? {
+        val parsed = VideoAction.fromWire(action) ?: return null
+        if (parsed == VideoAction.STATUS) return null
+        if (parsed == VideoAction.SET_VOLUME &&
+            (level == null || level !in 0..100)) return null
+        val map = linkedMapOf<String, Any?>("action" to parsed.wire)
+        if (parsed == VideoAction.SET_VOLUME) map["level"] = level
+        return MiniJson.stringify(map)
+    }
+
     /** Normalized request URL; embedded agent port never overrides 8772. */
     internal fun requestUrl(host: String, path: String): String {
         val base = MacHttp.baseUrlFixedPort(host, PORT)
@@ -813,19 +876,25 @@ object MacCameraLanClient {
     }
 
     internal fun transportError(host: String, e: Exception,
-                                token: String): String {
+                                token: String,
+                                feature: String = "Mac-camera"): String {
         val where = MacHttp.displayHostFixedPort(host, PORT)
         val detail = e.message?.takeIf { it.isNotBlank() }
             ?.let { scrub(it, token).take(160) }
+        val running = if (feature == "Mac-video")
+            "Is Command Center running on your Mac (it must be " +
+                "for Mac video), same Wi-Fi?"
+        else "Is Command Center v1.8.2+ running on your Mac, " +
+            "same Wi-Fi?"
         return "Command Center at $where didn't answer " +
             "(${e.javaClass.simpleName}" +
             (detail?.let { ": $it" } ?: "") +
-            "). Is Command Center v1.8.2+ running on your Mac, " +
-            "same Wi-Fi?"
+            "). $running"
     }
 
     internal fun httpError(code: Int, body: String, host: String,
-                           token: String): String {
+                           token: String,
+                           feature: String = "Mac-camera"): String {
         val where = MacHttp.displayHostFixedPort(host, PORT)
         val server = MacHttp.serverError(body)
             ?.let { scrub(it, token) }
@@ -835,11 +904,16 @@ object MacCameraLanClient {
                 "(HTTP $code, auth) at $where — check the Mac token " +
                 "in CybermanWatch Settings matches Command Center's " +
                 "Mac token.$detail"
-            429 -> "Command Center locked out Mac-camera requests " +
+            429 -> "Command Center locked out $feature requests " +
                 "(HTTP 429, too many failed logins) at $where — " +
                 "wait a few minutes, then check the Mac token " +
                 "matches.$detail"
-            404 -> "Command Center at $where answered HTTP 404 — " +
+            404 -> if (feature == "Mac-video")
+                "Command Center at $where answered HTTP 404 — " +
+                    "that Mac-video endpoint is missing, so " +
+                    "Command Center needs the website-video " +
+                    "update. Update it on your Mac.$detail"
+            else "Command Center at $where answered HTTP 404 — " +
                 "that Mac-camera endpoint is missing, so Command " +
                 "Center is older than v1.8.2. Update it on your " +
                 "Mac.$detail"
@@ -849,7 +923,9 @@ object MacCameraLanClient {
 
     private fun request(host: String, token: String, method: String,
                         path: String, body: String?,
-                        readTimeoutMs: Int = 8_000): Map<String, Any?> {
+                        readTimeoutMs: Int = 8_000,
+                        feature: String = "Mac-camera"):
+            Map<String, Any?> {
         val urlText = requestUrl(host, path)
         if (urlText.isEmpty())
             return failure("No Mac address saved — set up Mac " +
@@ -883,7 +959,8 @@ object MacCameraLanClient {
             val code = conn.responseCode
             if (code < 1) return failure(
                 transportError(host,
-                    IOException("invalid HTTP response"), token))
+                    IOException("invalid HTTP response"), token,
+                    feature))
             val stream = if (code in 200..299) conn.inputStream
                 else conn.errorStream
             // Bounded read: a clip's videoBase64 is a few MB; refuse
@@ -906,7 +983,8 @@ object MacCameraLanClient {
                 sb.toString()
             } ?: ""
             if (code !in 200..299)
-                return failure(httpError(code, text, host, token), code)
+                return failure(
+                    httpError(code, text, host, token, feature), code)
             val map = try {
                 MiniJson.parse(text).asMap()
             } catch (e: Exception) { null }
@@ -916,7 +994,7 @@ object MacCameraLanClient {
                     "sent a reply I couldn't read (HTTP $code, " +
                     "malformed JSON).", code)
         } catch (e: Exception) {
-            failure(transportError(host, e, token))
+            failure(transportError(host, e, token, feature))
         } finally {
             conn?.disconnect()
         }

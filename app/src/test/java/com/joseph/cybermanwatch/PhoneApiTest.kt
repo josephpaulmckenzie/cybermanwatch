@@ -224,13 +224,15 @@ class PhoneApiTest {
 
     @Test fun menuAppendsServerWithoutRenumbering() {
         val main = Menu.numberedEntries(MenuScreen.MAIN)
-        // v2.0 appends 11 Security; 1-10 keep their numbers.
-        assertEquals(11, main.size)
+        // v2.0 appends 11 Security, v2.1.9 appends 12 Web Video;
+        // 1-10 keep their numbers.
+        assertEquals(12, main.size)
         // First nine keep their v1.8 numbers; Server is appended as 10.
         assertTrue(main[0].label.contains("Lights"))
         assertTrue(main[8].label.contains("Texts"))
         assertTrue(main[9].label.contains("Server"))
         assertTrue(main[10].label.contains("Security"))
+        assertTrue(main[11].label.contains("Web Video"))
         val choice = Menu.resolveNumber(MenuScreen.MAIN, 10)
         assertTrue(choice is MenuChoice.Action)
         assertEquals("server status",

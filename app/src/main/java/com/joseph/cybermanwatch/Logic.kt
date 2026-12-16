@@ -7,7 +7,7 @@ enum class Command {
     VOL_UP, VOL_DOWN, VOL_SET,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
-    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, SERVER, SECURITY, UNKNOWN
+    CLIP, CLIPS, PHOTO, BATTERY, TEXT, TEXTS, SERVER, SECURITY, VIDEO, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -169,6 +169,11 @@ object CommandParser {
             // dictation punctuation normalized ("Server, status.").
             "server", "cybermanserver" ->
                 ParsedCommand(Command.SERVER, DictationText.structuredArg(rest))
+            // Website video (v2.1.9): structured arg, dictation-
+            // tolerant ("Video, pause." -> VIDEO "pause"; bare
+            // "video" -> VIDEO "" = status/help in the handler).
+            "video" ->
+                ParsedCommand(Command.VIDEO, DictationText.structuredArg(rest))
             "ask" -> ParsedCommand(Command.SPARK, askSparkMessage(rest))
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
@@ -290,7 +295,7 @@ object NoiseFilter {
  * Legacy v1.0-v1.2 music-control callbacks ("prev", "toggle", ...) are
  * still understood so old button messages keep working.
  */
-enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE, MAC, CAMERA }
+enum class MenuScreen { MAIN, LIGHTS, MUSIC, PHONE, MAC, CAMERA, VIDEO }
 
 data class MenuButton(val label: String, val callbackData: String)
 
@@ -315,6 +320,7 @@ object Menu {
         MenuScreen.PHONE -> "📱 Phone"
         MenuScreen.MAC -> "🖥 Mac"
         MenuScreen.CAMERA -> "📹 Security"
+        MenuScreen.VIDEO -> "📺 Website Video"
     }
 
     private fun nav(label: String, screen: MenuScreen) =
@@ -341,7 +347,9 @@ object Menu {
             act("💬 Texts", screen, "texts"),
             act("🖥 Server", screen, "server status"),
             // v2.0 append: 11 Security (1-10 unchanged).
-            nav("📹 Security", MenuScreen.CAMERA)
+            nav("📹 Security", MenuScreen.CAMERA),
+            // v2.1.9 append: 12 Website Video (1-11 unchanged).
+            nav("📺 Web Video", MenuScreen.VIDEO)
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -394,6 +402,15 @@ object Menu {
             act("🗣 Say hi", screen, "mac say Hello from the watch"),
             act("📋 Clipboard", screen, "mac clipboard"),
             act("🕰 Clips", screen, "clips"),
+            nav("⬅ Menu", MenuScreen.MAIN)
+        )
+        MenuScreen.VIDEO -> listOf(
+            act("📱 Phone ▶/❚❚", screen, "video toggle"),
+            act("🔊 Phone Vol+", screen, "video vol+"),
+            act("🔉 Phone Vol-", screen, "video vol-"),
+            act("🖥 Mac ▶/❚❚", screen, "mac video toggle"),
+            act("🔊 Mac Vol+", screen, "mac video volume up"),
+            act("🔉 Mac Vol-", screen, "mac video volume down"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
         MenuScreen.CAMERA -> listOf(
@@ -489,6 +506,7 @@ object BotCommands {
         "clips" to "Clipboard history (clips, clips <word>)",
         "server" to "CybermanServer status / server files",
         "security" to "Security camera (security arm / off / status)",
+        "video" to "Website video (video pause / volume up; mac video pause)",
         "replay" to "Replay current song from the start",
         "status" to "Bridge status",
         "help" to "All commands"

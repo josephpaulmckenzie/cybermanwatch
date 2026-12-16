@@ -222,6 +222,15 @@ object DashboardLogic {
             null -> "$cameraLabel capture $wire"
         }
 
+    /** Website Video card status (v2.1.9), from the nowPlayingMap
+     *  browser-session fields. */
+    fun videoStatusLine(np: Map<String, Any?>): String =
+        VideoText.phoneStatusLine(
+            hasVideoSession = np["hasVideoSession"] == true,
+            videoApp = np["videoApp"].asStr(),
+            videoTitle = np["videoTitle"].asStr(),
+            videoPlaying = np["videoPlaying"] == true)
+
     fun macCameraLabel(status: Map<String, Any?>?): String {
         if (status == null) return "Mac camera: Command Center unreachable"
         val armed = status["armed"] == true
@@ -489,6 +498,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private lateinit var musicApp: TextView
     private lateinit var musicArt: ImageView
     private lateinit var playBtn: Button
+    private lateinit var videoState: TextView
+    private lateinit var videoPhoneBtn: Button
     private lateinit var volumeSeek: SeekBar
     private var volumeFromUser = false
     private lateinit var macState: TextView
@@ -708,6 +719,26 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             // Volume on its own full-width row; inside the controls
             // row it was squeezed/clipped off the card (v2.1.3 audit).
             addView(row(text("Vol", 12f, textHint), volumeSeek))
+        })
+
+        // Website Video (v2.1.9): browser video on phone + Mac.
+        root.addView(card("Website Video") {
+            videoState = oneLine(text("No browser video on phone",
+                14.5f, textMuted))
+            addView(videoState)
+            videoPhoneBtn = btn("Phone ▶", primary = true) {
+                phoneVideoAction("toggle")
+            }
+            addView(flow(
+                videoPhoneBtn,
+                btn("Phone Vol−") { phoneVideoAction("volume down") },
+                btn("Phone Vol+") { phoneVideoAction("volume up") },
+                btn("Mac ▶/❚❚", primary = true) {
+                    macVideoAction("toggle")
+                },
+                btn("Mac Vol−") { macVideoAction("volumeDown") },
+                btn("Mac Vol+") { macVideoAction("volumeUp") }
+            ))
         })
 
         // Mac + Server side by side.
@@ -1065,6 +1096,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 .replaceFirstChar { it.uppercase() }
         }
         playBtn.text = if (playing) "❚❚" else "▶"
+        videoState.text = DashboardLogic.videoStatusLine(np)
+        videoPhoneBtn.text =
+            if (np["videoPlaying"] == true) "Phone ❚❚" else "Phone ▶"
         val vol = np["volumePercent"].asInt()
         if (vol != null && !volumeFromUser) volumeSeek.progress = vol
         volumeFromUser = false
@@ -1084,6 +1118,31 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 musicArt.setImageResource(activity.resources.getIdentifier(
                     "cyberman_full", "drawable", activity.packageName))
             }
+        }
+    }
+
+    // ---- Website Video (v2.1.9) ------------------------------------------
+    private fun phoneVideoAction(arg: String) {
+        bg("phoneVideo") {
+            val msg = synchronized(commands) {
+                commands.execute(ParsedCommand(Command.VIDEO, arg))
+            }
+            ui {
+                if (!msg.isNullOrBlank()) toast(msg)
+                handler.postDelayed({ if (visible) refreshMusic() }, 600)
+            }
+        }
+    }
+
+    private fun macVideoAction(action: String) {
+        if (!prefs.isMacConfigured()) {
+            toast("Set up Mac control in Settings first.")
+            return
+        }
+        bg("macVideo") {
+            val resp = MacCameraLanClient.videoMac(
+                prefs.macHost, prefs.macToken, action)
+            ui { toast(VideoText.macReply(resp)) }
         }
     }
 

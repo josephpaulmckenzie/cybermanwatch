@@ -69,6 +69,7 @@ class CommandHandler(private val context: Context) {
                 Command.TEXTS -> texts(parsed.argument)
                 Command.SERVER -> server(parsed.argument)
                 Command.SECURITY -> security(parsed.argument)
+                Command.VIDEO -> video(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
@@ -202,7 +203,6 @@ class CommandHandler(private val context: Context) {
                 if (!title.isNullOrBlank()) " — $title" else ""
         }
         // Fallback: media key events (works for many players).
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val keyCode = when (action) {
             "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
             "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
@@ -211,9 +211,114 @@ class CommandHandler(private val context: Context) {
             "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
             else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
         }
+        sendMediaKey(keyCode)
+        return "🎵 ${action.replaceFirstChar { it.uppercase() }} (sent media key)"
+    }
+
+    private fun sendMediaKey(keyCode: Int) {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE)
+            as AudioManager
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        return "🎵 ${action.replaceFirstChar { it.uppercase() }} (sent media key)"
+    }
+
+    // --- Website video (v2.1.9): browser session on the phone ---
+
+    /** Browser/YouTube media session, playing one first. */
+    private fun browserController(
+        sessions: List<MediaController> = activeSessions()
+    ): MediaController? {
+        val idx = VideoSessionPick.browserIndex(
+            sessions.map { it.packageName },
+            sessions.map {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
+            })
+        return idx?.let { sessions[it] }
+    }
+
+    private fun videoTitle(controller: MediaController): String? =
+        controller.metadata
+            ?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?.takeIf { it.isNotBlank() }
+            ?: controller.metadata
+                ?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?.takeIf { it.isNotBlank() }
+
+    /**
+     * `video play|pause|toggle|volume up|volume down|status`:
+     * exact transport control on the browser session when one
+     * exists (never hijacks Pandora for a website video), phone
+     * media volume for volume actions, and an honest media-key
+     * fallback note when no browser session is found.
+     */
+    private fun video(arg: String): String {
+        val parsed = when (val v = VideoCommandParse.parse(arg)) {
+            is VideoCommandParse.Parsed.Invalid -> return v.message
+            is VideoCommandParse.Parsed.Action -> v
+        }
+        val controller = browserController()
+        val label = controller?.let {
+            BrowserVideoApps.labelFor(it.packageName) ?: "Browser"
+        }
+        val title = controller?.let { videoTitle(it) }
+        val where = if (controller != null)
+            " — $label" + (title?.let { " · $it" } ?: "") else ""
+        return when (parsed.action) {
+            VideoAction.STATUS -> if (controller != null) {
+                val playing = controller.playbackState?.state ==
+                    PlaybackState.STATE_PLAYING
+                "📺 $label" + (title?.let { " · $it" } ?: "") +
+                    " (${if (playing) "playing" else "paused"}).\n" +
+                    "video play / pause / volume up / volume down; " +
+                    "mac video pause for your Mac."
+            } else "📺 No browser video session on the phone — " +
+                "open a video in Chrome first, then 'video pause' " +
+                "controls it.\n" +
+                "video play / pause / volume up / volume down; " +
+                "mac video pause for your Mac."
+            VideoAction.PLAY, VideoAction.PAUSE, VideoAction.TOGGLE -> {
+                val verb = when (parsed.action) {
+                    VideoAction.PLAY -> "Play"
+                    VideoAction.PAUSE -> "Pause"
+                    else -> "Play/pause"
+                }
+                if (controller != null) {
+                    val tc = controller.transportControls
+                    when (parsed.action) {
+                        VideoAction.PLAY -> tc.play()
+                        VideoAction.PAUSE -> tc.pause()
+                        else -> if (controller.playbackState?.state ==
+                            PlaybackState.STATE_PLAYING) tc.pause()
+                        else tc.play()
+                    }
+                    "📺 $verb$where"
+                } else {
+                    sendMediaKey(when (parsed.action) {
+                        VideoAction.PLAY -> KeyEvent.KEYCODE_MEDIA_PLAY
+                        VideoAction.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                        else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    })
+                    "📺 $verb: no browser video session — sent " +
+                        "media key instead. Open a video in Chrome " +
+                        "first for exact control."
+                }
+            }
+            VideoAction.VOLUME_UP -> volume(raise = true)
+                .replaceFirst("🔊", "📺") + where +
+                if (controller == null)
+                    " (phone media volume; no browser video session)"
+                else ""
+            VideoAction.VOLUME_DOWN -> volume(raise = false)
+                .replaceFirst("🔉", "📺") + where +
+                if (controller == null)
+                    " (phone media volume; no browser video session)"
+                else ""
+            VideoAction.SET_VOLUME -> setVolumePercent(parsed.level ?: -1)
+                .replaceFirst("🔊", "📺") + where +
+                if (controller == null)
+                    " (phone media volume; no browser video session)"
+                else ""
+        }
     }
 
 
@@ -268,7 +373,21 @@ class CommandHandler(private val context: Context) {
         out["volume"] = volCur
         out["volumeMax"] = volMax
         out["volumePercent"] = if (volMax > 0) volCur * 100 / volMax else 0
-        val controller = activeController()
+        val sessions = activeSessions()
+        // Website-video fields (v2.1.9): the browser/YouTube
+        // session, independent of which session is "now playing".
+        val browser = browserController(sessions)
+        out["hasVideoSession"] = browser != null
+        out["videoApp"] = browser?.let {
+            BrowserVideoApps.labelFor(it.packageName)
+        }
+        out["videoPackage"] = browser?.packageName
+        out["videoTitle"] = browser?.let { videoTitle(it) }
+        out["videoPlaying"] = browser?.playbackState?.state ==
+            PlaybackState.STATE_PLAYING
+        val controller = sessions.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: sessions.firstOrNull()
         if (controller == null) {
             out["playing"] = false
             out["hasSession"] = false
@@ -492,6 +611,20 @@ class CommandHandler(private val context: Context) {
                 "scroll to 'Mac control', enter your Mac's IP, port (8765) " +
                 "and the CybermanMac pairing token, tap 'Save Mac settings'. " +
                 "The agent prints all three when it starts on your Mac."
+        // Mac website video (v2.1.9) goes to Command Center's LAN
+        // endpoint on :8772, not the CybermanMac agent (its media
+        // route only knows Spotify/Music).
+        if (action is MacCommandParser.MacAction.Video) {
+            val resp = if (action.action == VideoAction.STATUS)
+                MacCameraLanClient.videoMacStatus(
+                    prefs.macHost, prefs.macToken)
+            else MacCameraLanClient.videoMac(
+                prefs.macHost, prefs.macToken,
+                action.action.wire, action.level)
+            return if (action.action == VideoAction.STATUS)
+                VideoText.macStatusReply(resp)
+            else VideoText.macReply(resp)
+        }
         return when (val result = MacClient(
             prefs.macHost, prefs.macPort, prefs.macToken,
             onClipboard = { text ->
@@ -972,6 +1105,10 @@ play Bob Dylan — start that artist (Pandora)
 skip / back
 vol+ / vol- (volume up / turn it down too)
 controls — music menu
+video play / video pause / video toggle — website video on phone
+video volume up/down / video status
+mac video play/pause/toggle — website video on Mac
+mac video volume up/down / mac video status (Command Center running)
 reply <text> — reply to last message
 dismiss — clear notifications
 ring / stop — find phone
