@@ -76,8 +76,9 @@ object LightScheduler {
         val remaining = deadline - System.currentTimeMillis()
         if (deadline <= 0L || remaining <= 0L || prefs.lightsTimerAction.isBlank())
             return null
-        return "⏰ Timer: lights ${prefs.lightsTimerAction} in " +
-            LightTimerParser.formatDelay(remaining)
+        return "⏰ Timer: lights ${prefs.lightsTimerAction} " +
+            LightClockParser.formatDeadline(deadline, System.currentTimeMillis()) +
+            " (in " + LightTimerParser.formatDelay(remaining) + ")"
     }
 
     /**

@@ -942,6 +942,20 @@ class AiDotController(private val context: Context) {
                 "⏰ Lights timer cancelled."
             else "⏰ No lights timer was pending."
         }
+        // Absolute time (v1.7): "on at 1:00 pm" / "off at 10:30pm" /
+        // dictated "on at one". Passed times roll to tomorrow.
+        if (LightClockParser.looksLike(a)) {
+            val now = System.currentTimeMillis()
+            val absolute = LightClockParser.parse(a, now)
+                ?: return LightClockParser.USAGE
+            if (notSetUp()) return SETUP_MESSAGE
+            val replaced = LightScheduler.scheduleTimer(
+                context, absolute.toRequest(now))
+            return "⏰ Timer set: lights ${absolute.action} " +
+                LightClockParser.formatDeadline(absolute.deadlineMs, now) +
+                " (in " + LightTimerParser.formatDelay(absolute.deadlineMs - now) + ")" +
+                if (replaced) " — replaced the previous timer." else "."
+        }
         LightTimerParser.parse(a)?.let { request ->
             if (notSetUp()) return SETUP_MESSAGE
             val replaced = LightScheduler.scheduleTimer(context, request)
@@ -1135,6 +1149,7 @@ class AiDotController(private val context: Context) {
             "tap 'Save AiDot login' then 'Find my bulbs'."
         private const val SCENE_USAGE = "\nlights movie/sunrise/party/night/focus — scenes" +
             "\nlights off in 30 — timer (also 'on in 15', 'off in 1h')" +
+            "\nlights on at 1:00 pm — clock timer (passed = tomorrow)" +
             "\nlights timer cancel"
 
         private val refreshing = AtomicBoolean(false)

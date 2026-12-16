@@ -57,6 +57,8 @@ class CommandHandler(private val context: Context) {
                 Command.CLIP -> clip(parsed.argument)
                 Command.PHOTO -> photo(parsed.argument)
                 Command.BATTERY -> battery()
+                Command.TEXT -> text(parsed.argument)
+                Command.TEXTS -> texts(parsed.argument)
                 Command.CONTROLS -> CONTROLS_MARKER
                 Command.MENU -> MENU_MARKER
                 Command.STATUS -> status()
@@ -357,6 +359,126 @@ class CommandHandler(private val context: Context) {
             phone.levelPct, phone.charging, macText, prefs.isMacConfigured())
     }
 
+
+    // --- v1.7: SMS texts ---
+
+    private val smsSession = SmsSession()
+
+    fun hasPendingSms(): Boolean =
+        smsSession.isActive(System.currentTimeMillis())
+
+    fun cancelPendingSms() = smsSession.cancel()
+
+    /**
+     * Follow-up replies while a text is pending: a number picks from
+     * the disambiguation list, yes sends, no cancels. Nothing sends
+     * without the yes.
+     */
+    fun handleSmsFollowup(raw: String): String {
+        val now = System.currentTimeMillis()
+        val word = DictationText.headWord(raw.trim())
+        val number = DictationText.structuredArg(raw).toIntOrNull()
+        return when {
+            word in setOf("no", "cancel", "stop") -> {
+                smsSession.cancel()
+                "📱 Text cancelled. Nothing sent."
+            }
+            word in setOf("yes", "y", "send", "yeah", "yep") -> {
+                val confirmed = smsSession.confirmYes(now)
+                    ?: return "📱 Nothing waiting to send (it may have expired). " +
+                        "Send 'text <name> <message>' again."
+                sendSms(confirmed.first, confirmed.second)
+            }
+            number != null -> {
+                val picked = smsSession.choose(number, now)
+                    ?: return "📱 Pick a number from the list, or reply no to cancel."
+                SmsText.confirmPrompt(picked, smsSession.pendingMessage().orEmpty())
+            }
+            else -> "📱 Reply yes to send, no to cancel."
+        }
+    }
+
+    private fun sendSms(candidate: SmsCandidate, message: String): String {
+        if (!SmsStore.canSend(context))
+            return "📱 SMS permission not granted yet. " + SmsStore.permissionHint()
+        return try {
+            val parts = SmsStore.send(context, candidate, message)
+            "📱 Sending to ${candidate.name} (${candidate.masked})" +
+                (if (parts > 1) " in $parts parts" else "") +
+                "… I'll confirm here when it goes out."
+        } catch (e: SecurityException) {
+            "📱 SMS permission was denied. " + SmsStore.permissionHint()
+        } catch (e: Exception) {
+            "⚠️ Text failed to queue (${e.javaClass.simpleName}). " +
+                "Check the phone has signal and try again."
+        }
+    }
+
+    private fun text(arg: String): String {
+        val trimmed = arg.trim()
+        if (trimmed.isEmpty()) return SmsCommandParse.USAGE
+        // text reply <message>: answer the most recent SMS sender.
+        val first = trimmed.substringBefore(' ')
+        if (DictationText.headWord(first) == "reply") {
+            val message = DictationText.freeText(trimmed.removePrefix(first))
+            if (message.isEmpty())
+                return "📱 Usage: text reply <message> answers the last person who texted you."
+            if (!SmsStore.canRead(context) || !SmsStore.canSend(context))
+                return "📱 SMS permission not granted yet. " + SmsStore.permissionHint()
+            val sender = SmsStore.mostRecentSender(context)
+                ?: return "📱 No recent text to reply to."
+            smsSession.offerConfirm(sender, message, System.currentTimeMillis())
+            return SmsText.confirmPrompt(sender, message)
+        }
+        if (!SmsStore.canSend(context))
+            return "📱 SMS permission not granted yet. " + SmsStore.permissionHint()
+        val contacts = SmsStore.contacts(context)
+        return when (val parsed = SmsCommandParse.parse(trimmed, contacts)) {
+            is SmsCommandParse.Parsed.Error -> {
+                if (contacts.isEmpty() && !SmsStore.canContacts(context) &&
+                    !trimmed.first().isDigit() && !trimmed.startsWith("+"))
+                    parsed.message + "\n(Contacts access isn't granted, so " +
+                        "names can't be looked up — numbers still work. " +
+                        SmsStore.permissionHint() + ")"
+                else parsed.message
+            }
+            is SmsCommandParse.Parsed.Choice -> {
+                smsSession.offerChoice(
+                    parsed.candidates, parsed.message, System.currentTimeMillis())
+                SmsText.choicePrompt(parsed.candidates)
+            }
+            is SmsCommandParse.Parsed.Target -> {
+                smsSession.offerConfirm(
+                    parsed.candidate, parsed.message, System.currentTimeMillis())
+                SmsText.confirmPrompt(parsed.candidate, parsed.message)
+            }
+        }
+    }
+
+    private fun texts(arg: String): String {
+        if (!SmsStore.canRead(context))
+            return "📱 SMS permission not granted yet. " + SmsStore.permissionHint()
+        val name = arg.trim().trim(',', '.', '!', '?')
+        if (name.isEmpty()) return SmsFormat.inbox(SmsStore.latestInbox(context))
+        // Thread with a contact (or a raw number).
+        val contacts = SmsStore.contacts(context)
+        val candidate = if (name.first().isDigit() || name.startsWith("+")) {
+            val number = name.filter { it.isDigit() || it == '+' }
+            contacts.firstOrNull { SmsText.sameNumber(it.number, number) }
+                ?: SmsCandidate(SmsText.mask(number), number)
+        } else when (val r = ContactMatcher.resolve(contacts, name)) {
+            is ContactMatcher.Resolution.One -> r.candidate
+            is ContactMatcher.Resolution.Ambiguous ->
+                return "📱 More than one match for \"$name\": " +
+                    r.candidates.joinToString(", ") { it.name + " (" + it.masked + ")" } +
+                    ". Send 'texts <full name>'."
+            ContactMatcher.Resolution.None ->
+                return "📱 No contact matching \"$name\". " +
+                    "Try 'texts' for the latest, or 'texts <number>'."
+        }
+        return SmsFormat.thread(candidate.name, SmsStore.thread(context, candidate))
+    }
+
     private fun status(): String {
         val controller = activeController()
         val nowPlaying = controller?.metadata
@@ -373,6 +495,11 @@ class CommandHandler(private val context: Context) {
             ).append("\n")
             append("Camera: ").append(
                 if (CameraCapture.hasPermission(context)) "granted (send 'photo')"
+                else "not granted (Step 3 in the app)"
+            ).append("\n")
+            append("Texts: ").append(
+                if (SmsStore.canSend(context) && SmsStore.canRead(context))
+                    "ready (send 'texts' or 'text Mom hi')"
                 else "not granted (Step 3 in the app)"
             ).append("\n")
             append("Flashlight: ").append(if (torchOn) "on" else "off").append("\n")
@@ -417,6 +544,7 @@ lights warm/cool — white temp
 lights status
 lights movie/sunrise/party/night/focus — scenes
 lights off in 30 — timer (lights timer cancel)
+lights on at 1:00 pm / off at 10:30pm — clock timer
 mac status/lock/sleep/wake/screenshot
 mac say <text> / mac open <app or url>
 mac clipboard — read Mac clipboard
@@ -424,6 +552,10 @@ mac clip <text> — set Mac clipboard
 clip <text> — set phone clipboard
 photo / photo front — phone camera to watch
 battery — phone + Mac battery
+texts — read latest texts
+texts <name> — thread with someone
+text <name/number> <message> — send a text (asks yes/no first)
+text reply <message> — answer last texter (asks yes/no first)
 spark <message> — ask Spark from your wrist
 status
 help"""

@@ -6,7 +6,7 @@ enum class Command {
     PAUSE, PLAY, TOGGLE, NEXT, PREV, VOL_UP, VOL_DOWN,
     RING, STOP, FLASHLIGHT_ON, FLASHLIGHT_OFF,
     DND_ON, DND_OFF, DISMISS, CONTROLS, MENU, HELP, STATUS, REPLY, LIGHTS, MAC, SPARK,
-    CLIP, PHOTO, BATTERY, UNKNOWN
+    CLIP, PHOTO, BATTERY, TEXT, TEXTS, UNKNOWN
 }
 
 data class ParsedCommand(val command: Command, val argument: String = "")
@@ -93,6 +93,10 @@ object CommandParser {
             "photo", "camera", "snap", "picture" ->
                 ParsedCommand(Command.PHOTO, DictationText.structuredArg(rest))
             "battery" -> ParsedCommand(Command.BATTERY)
+            // SMS (v1.7): payload free text (name/number + message),
+            // punctuation/case preserved; confirmation happens later.
+            "text", "sms" -> ParsedCommand(Command.TEXT, DictationText.freeText(rest))
+            "texts" -> ParsedCommand(Command.TEXTS, DictationText.freeText(rest).trimEnd('.', '!', '?'))
             "ask" -> ParsedCommand(Command.SPARK, askSparkMessage(rest))
             else -> ParsedCommand(Command.UNKNOWN, text)
         }
@@ -239,7 +243,8 @@ object Menu {
             nav("🖥 Mac", MenuScreen.MAC),
             act("✨ Spark", screen, "spark"),
             act("📷 Photo", screen, "photo"),
-            act("🔋 Battery", screen, "battery")
+            act("🔋 Battery", screen, "battery"),
+            act("💬 Texts", screen, "texts")
         )
         MenuScreen.LIGHTS -> listOf(
             act("💡 On", screen, "lights on"),
@@ -279,6 +284,7 @@ object Menu {
             act("🧹 Dismiss", screen, "dismiss"),
             act("📷 Photo", screen, "photo"),
             act("🔋 Battery", screen, "battery"),
+            act("💬 Texts", screen, "texts"),
             nav("⬅ Menu", MenuScreen.MAIN)
         )
         MenuScreen.MAC -> listOf(
@@ -368,6 +374,8 @@ object BotCommands {
         "spark" to "Ask Spark (spark <message>)",
         "photo" to "Snap phone camera photo to watch",
         "battery" to "Phone + Mac battery",
+        "text" to "Text someone (text Mom on my way)",
+        "texts" to "Read latest texts",
         "clip" to "Put text on phone clipboard",
         "status" to "Bridge status",
         "help" to "All commands"

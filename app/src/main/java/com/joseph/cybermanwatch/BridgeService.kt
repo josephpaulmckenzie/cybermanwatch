@@ -287,9 +287,24 @@ class BridgeService : Service() {
                 .removePrefix("/").substringBefore('@')
         )
 
-        // Bare number: only meaningful while a menu is active.
         val numberText = DictationText.structuredArg(trimmed)
         val number = numberText.toIntOrNull()
+
+        // Pending SMS confirmation/choice takes priority over menus:
+        // yes sends, no cancels, a number picks the contact. Any
+        // other command cancels the pending text first (never send
+        // on a stale yes later).
+        if (handler.hasPendingSms()) {
+            if (word in setOf("yes", "y", "yeah", "yep", "send", "no", "cancel") ||
+                (number != null && numberText.all { it.isDigit() })
+            ) {
+                api.sendMessage(prefs.chatId, handler.handleSmsFollowup(trimmed))
+                return
+            }
+            handler.cancelPendingSms()
+        }
+
+        // Bare number: only meaningful while a menu is active.
         if (number != null && numberText.all { it.isDigit() }) {
             handleNumber(api, prefs, number)
             return

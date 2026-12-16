@@ -1,5 +1,10 @@
 package com.joseph.cybermanwatch
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -173,6 +178,177 @@ object LightTimerParser {
             else -> "$hours h $minutes min"
         }
     }
+}
+
+
+/** A parsed absolute-time timer: lights [action] at [deadlineMs]. */
+data class AbsoluteLightTimer(
+    val action: String,
+    val deadlineMs: Long,
+    val tomorrow: Boolean
+) {
+    fun toRequest(nowMs: Long): LightTimerRequest =
+        LightTimerRequest(action, deadlineMs - nowMs)
+}
+
+/**
+ * Absolute-time scheduling (v1.7): "on at 1:00 pm", "off at 10:30pm",
+ * dictated "on at 1 pm" / "on at one" / "off at half past ten".
+ * A time already passed today rolls to tomorrow (flagged so the
+ * reply can say so). No am/pm with hour 1-12 means the next
+ * occurrence of that clock time (the reply confirms the exact
+ * date/time, and 'lights timer cancel' undoes it). Hour 0 or 13-23
+ * is read as 24-hour. Pure: now + time zone are parameters.
+ */
+object LightClockParser {
+    private val HEAD = Regex("""^(on|off)\s+at\s+(.+)$""")
+    private val DIGITS = Regex(
+        """^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a m|p m)?$""")
+    private val WORD_HOURS = mapOf(
+        "twelve" to 12, "one" to 1, "two" to 2, "three" to 3, "four" to 4,
+        "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9,
+        "ten" to 10, "eleven" to 11
+    )
+    private val WORD_MINUTES = mapOf(
+        "o'clock" to 0, "oclock" to 0, "fifteen" to 15, "thirty" to 30,
+        "forty five" to 45, "forty-five" to 45
+    )
+
+    /** True if arg looks like an absolute timer attempt ("on at ..."). */
+    fun looksLike(arg: String): Boolean =
+        HEAD.matches(DictationText.structuredArg(arg))
+
+    fun parse(
+        arg: String,
+        nowMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): AbsoluteLightTimer? {
+        val a = DictationText.structuredArg(arg)
+        val match = HEAD.matchEntire(a) ?: return null
+        val action = match.groupValues[1]
+        var rest = match.groupValues[2].trim()
+
+        // "half past ten" / "quarter past one" / "quarter to eleven"
+        var forcedMinute: Int? = null
+        var hourAdjust = 0
+        when {
+            rest.startsWith("half past ") -> {
+                forcedMinute = 30; rest = rest.removePrefix("half past ").trim()
+            }
+            rest.startsWith("quarter past ") -> {
+                forcedMinute = 15; rest = rest.removePrefix("quarter past ").trim()
+            }
+            rest.startsWith("quarter to ") -> {
+                forcedMinute = 45; hourAdjust = -1
+                rest = rest.removePrefix("quarter to ").trim()
+            }
+        }
+
+        val hour12: Int
+        val minute: Int
+        val meridiem: String?
+        when {
+            rest == "noon" -> { hour12 = 12; minute = 0; meridiem = "pm" }
+            rest == "midnight" -> { hour12 = 12; minute = 0; meridiem = "am" }
+            DIGITS.matches(rest) -> {
+                val m = DIGITS.matchEntire(rest)!!
+                hour12 = m.groupValues[1].toInt()
+                minute = forcedMinute ?: m.groupValues[2].ifEmpty { "0" }.toInt()
+                meridiem = m.groupValues[3].replace(" ", "").ifEmpty { null }
+            }
+            else -> {
+                // Word hour, optional word minutes / meridiem:
+                // "one", "one thirty", "ten pm", "one o'clock"
+                var r = rest
+                var mer: String? = null
+                for (suffix in listOf(" pm", " am", " p m", " a m")) {
+                    if (r.endsWith(suffix)) {
+                        mer = suffix.trim().replace(" ", "")
+                        r = r.removeSuffix(suffix).trim()
+                        break
+                    }
+                }
+                val hourWord = WORD_HOURS.keys.firstOrNull {
+                    r == it || r.startsWith("$it ")
+                } ?: return null
+                hour12 = WORD_HOURS.getValue(hourWord)
+                val tail = r.removePrefix(hourWord).trim()
+                minute = forcedMinute ?: when {
+                    tail.isEmpty() -> 0
+                    WORD_MINUTES.containsKey(tail) -> WORD_MINUTES.getValue(tail)
+                    tail.toIntOrNull() != null -> tail.toInt()
+                    else -> return null
+                }
+                meridiem = mer
+            }
+        }
+        if (minute !in 0..59) return null
+
+        // Candidate 24h hours for this clock time.
+        val candidateHours: List<Int> = when {
+            meridiem == "am" -> {
+                if (hour12 !in 1..12) return null
+                listOf(hour12 % 12)
+            }
+            meridiem == "pm" -> {
+                if (hour12 !in 1..12) return null
+                listOf(hour12 % 12 + 12)
+            }
+            hour12 in 1..12 -> listOf(hour12 % 12, hour12 % 12 + 12)
+            hour12 in 0..23 -> listOf(hour12)
+            else -> return null
+        }
+
+        // Earliest candidate strictly in the future; passed times
+        // roll to tomorrow.
+        var best: Long? = null
+        var bestTomorrow = false
+        for (hour24raw in candidateHours) {
+            val hour24 = ((hour24raw + hourAdjust) % 24 + 24) % 24
+            for (dayOffset in 0..1) {
+                val cal = Calendar.getInstance(timeZone)
+                cal.timeInMillis = nowMs
+                cal.add(Calendar.DAY_OF_YEAR, dayOffset)
+                cal.set(Calendar.HOUR_OF_DAY, hour24)
+                cal.set(Calendar.MINUTE, minute)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                val t = cal.timeInMillis
+                if (t > nowMs && (best == null || t < best)) {
+                    best = t
+                    bestTomorrow = dayOffset == 1
+                }
+            }
+        }
+        val deadline = best ?: return null
+        return AbsoluteLightTimer(action, deadline, bestTomorrow)
+    }
+
+    /** "today at 1:00 PM" / "tomorrow (Tue Dec 15) at 1:00 PM". */
+    fun formatDeadline(
+        deadlineMs: Long,
+        nowMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val time = SimpleDateFormat("h:mm a", Locale.US)
+            .apply { this.timeZone = timeZone }
+            .format(Date(deadlineMs))
+        val today = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+        val target = Calendar.getInstance(timeZone).apply { timeInMillis = deadlineMs }
+        val sameDay = today.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            today.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+        return if (sameDay) "today at $time"
+        else {
+            val day = SimpleDateFormat("EEE MMM d", Locale.US)
+                .apply { this.timeZone = timeZone }
+                .format(Date(deadlineMs))
+            "tomorrow ($day) at $time"
+        }
+    }
+
+    const val USAGE = "⏰ Say it like: lights on at 1:00 pm, " +
+        "lights off at 10:30pm, or lights on at one. " +
+        "(Relative timers still work: lights off in 30.)"
 }
 
 /**

@@ -54,6 +54,29 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 1.7.0:** just install it over 1.6.1 — same signing
+> key, no uninstall, settings/pairing/camera grant carry over. New:
+> real SMS from the wrist. `texts` reads your latest messages,
+> `texts <name>` shows a thread, `text <name or number> <message>`
+> sends (contact lookup; if several contacts match you pick from a
+> numbered list), and `text reply <message>` answers the last
+> sender. **Every send asks first** — the bot shows
+> "Send to Mom (…4567): 'on my way'? Reply yes / no" and only a
+> `yes` within 15 minutes sends; any other command cancels.
+> Numbers are only ever shown masked to the last 4 digits.
+> One-time setup: Step 3 — Permissions → **Grant SMS + contacts
+> access**. Because the app is sideloaded, Android may grey the
+> permissions out — long-press the app icon → App info → ⋮ →
+> **Allow restricted settings**, then grant. Note: sent texts go
+> out as real SMS from your number, but Android only lets the
+> default SMS app write them into your message history, so they
+> won't appear in threads (`texts <name>` shows incoming + texts
+> sent from the phone's own messaging app). Also new: clock-time
+> light scheduling — `lights on at 1:00 pm`, `lights off at
+> 10:30pm`, dictated `lights on at one` (a time already passed
+> today schedules tomorrow and the reply says so; one timer at a
+> time, replacement announced, `lights timer cancel` still works).
+>
 > **Upgrading to 1.6.1:** just install it over 1.6.0 — same signing
 > key, no uninstall, settings/pairing/camera grant carry over. Fix:
 > `photo` failed with "camera error 4" because Android 14 only grants
@@ -204,6 +227,10 @@ Messages from anyone else who finds your bot are ignored.
   `1h`, `1h30m` also work; 1 min–12 h). One timer at a time; a new one
   replaces the old. `lights timer cancel` cancels. The deadline is
   saved, so it survives a bridge restart (fires at once if overdue).
+- `lights on at 1:00 pm` / `lights off at 10:30pm` / `lights on at
+  one` — clock-time timer. A time already passed today rolls to
+  tomorrow and the reply confirms the exact date/time. Same single
+  timer slot as the relative timer (replacement is announced).
 - `mac status` / `mac lock` / `mac sleep` / `mac wake` /
   `mac screenshot` (photo lands in the bot chat) / `mac say <text>` /
   `mac open <app name or url>` — CybermanMac agent (see 5c).
@@ -219,6 +246,18 @@ Messages from anyone else who finds your bot are ignored.
 - `battery` — phone battery % (+charging) and Mac battery if Mac
   control is set up. Battery guardian alerts (20%/10%, once per
   discharge) can be toggled in the app.
+- `texts` — latest 5 SMS (sender, time, body). `texts <name>` —
+  recent thread with that contact.
+- `text <name or number> <message>` — send a real SMS, e.g.
+  `text Mom on my way`. Ambiguous names get a numbered choice.
+  Always confirmed first: reply `yes` to send, `no` to cancel
+  (15-minute expiry; any other command cancels). Long messages
+  send as multipart; the bot reports sent/failed honestly.
+- `text reply <message>` — answer the most recent SMS sender
+  (same yes/no confirmation). Plain `reply <message>` still
+  replies to the last notification, unchanged.
+  Needs the one-time SMS + contacts grant in Step 3 (sideloaded
+  apps may need *Allow restricted settings* first).
 
 ### 5b. AiDot lights (optional, new in 1.1)
 Controls AiDot Wi-Fi bulbs (e.g. Wi-Fi RGBW A19 2nd Gen) directly over
@@ -355,7 +394,10 @@ cancellation, Mac command parsing/response/error mapping against a
 fake agent, and Spark relay topic/codec/dedupe/client against a fake
 relay, dictation-punctuation tolerance, and the cleartext-manifest
 regression guard for Mac control, and v1.6 clipboard/photo/battery
-parsing, battery-alert decisions, and menu appends — 149 tests.
+parsing, battery-alert decisions, and menu appends, and v1.7
+SMS parsing, contact matching, and the confirmation state
+machine, and v1.7 clock-time light scheduling incl.
+passed-time rollover — 174 tests.
 Version 1.6.1
 (versionCode 13), signed with the preserved key at
 `build/debug.keystore` so it upgrades in place over 1.1+ — do not

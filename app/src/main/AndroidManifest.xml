@@ -25,6 +25,15 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
+    <!-- SMS from the wrist (v1.7): only ever used on an explicit
+         paired-chat command, and every send needs a yes confirmation
+         on the watch first. Runtime permissions requested in-app
+         (Step 3); sideloaded apps may need Allow restricted settings. -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
     <!-- Lets the app list launchable apps for the per-app filter screen. -->
     <queries>
         <intent>
@@ -77,6 +86,10 @@
             android:name=".BridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync|camera" />
+
+        <receiver
+            android:name=".SmsSentReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".BootReceiver"

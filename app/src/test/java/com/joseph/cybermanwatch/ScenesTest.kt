@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -283,5 +285,93 @@ class ScenesTest {
         assertEquals(listOf("old-1", "new-1", "new-2"), applied.toList())
         assertFalse("superseded run must not call onDone", firstDone.get())
         awaitTrue("runner idle after second run") { !runner.isRunning() }
+    }
+
+    // ---- Absolute clock timers (v1.7) ----
+
+    private val utc: TimeZone = TimeZone.getTimeZone("UTC")
+
+    private fun at(day: Int, hour: Int, minute: Int): Long {
+        val cal = Calendar.getInstance(utc)
+        cal.set(2026, Calendar.DECEMBER, day, hour, minute, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    @Test
+    fun clockParsesMeridiemForms() {
+        val now = at(14, 12, 8) // Mon Dec 14 2026, 12:08 UTC
+        val a = LightClockParser.parse("on at 1:00 pm", now, utc)!!
+        assertEquals("on", a.action)
+        assertEquals(at(14, 13, 0), a.deadlineMs)
+        assertFalse(a.tomorrow)
+        val b = LightClockParser.parse("off at 10:30pm", now, utc)!!
+        assertEquals(at(14, 22, 30), b.deadlineMs)
+        val c = LightClockParser.parse("on at 1 pm", now, utc)!!
+        assertEquals(at(14, 13, 0), c.deadlineMs)
+        // Dictation punctuation/case tolerated.
+        val d = LightClockParser.parse("On, at 1:00 PM.", now, utc)!!
+        assertEquals(at(14, 13, 0), d.deadlineMs)
+    }
+
+    @Test
+    fun clockPassedTimeRollsToTomorrow() {
+        val now = at(14, 12, 8)
+        val a = LightClockParser.parse("on at 11:00 am", now, utc)!!
+        assertEquals(at(15, 11, 0), a.deadlineMs)
+        assertTrue(a.tomorrow)
+        // Exactly now counts as passed.
+        val b = LightClockParser.parse("off at 12:08 pm", now, utc)!!
+        assertEquals(at(15, 12, 8), b.deadlineMs)
+        assertTrue(b.tomorrow)
+        assertTrue(LightClockParser.formatDeadline(a.deadlineMs, now, utc)
+            .startsWith("tomorrow (Tue Dec 15) at 11:00 AM"))
+        assertEquals("today at 1:00 PM",
+            LightClockParser.formatDeadline(at(14, 13, 0), now, utc))
+    }
+
+    @Test
+    fun clockWordForms() {
+        val now = at(14, 12, 8)
+        // "on at one": next occurrence is 1 PM today.
+        assertEquals(at(14, 13, 0),
+            LightClockParser.parse("on at one", now, utc)!!.deadlineMs)
+        assertEquals(at(14, 22, 30),
+            LightClockParser.parse("off at ten thirty pm", now, utc)!!.deadlineMs)
+        assertEquals(at(14, 22, 30),
+            LightClockParser.parse("off at half past ten", now, utc)!!.deadlineMs)
+        assertEquals(at(15, 0, 0),
+            LightClockParser.parse("off at midnight", now, utc)!!.deadlineMs)
+        // Noon already passed at 12:08 -> tomorrow.
+        val noon = LightClockParser.parse("on at noon", now, utc)!!
+        assertEquals(at(15, 12, 0), noon.deadlineMs)
+        assertTrue(noon.tomorrow)
+    }
+
+    @Test
+    fun clockNoMeridiemNextOccurrenceAnd24h() {
+        val now = at(14, 12, 8)
+        // "at 11" -> 11 PM today (next occurrence), not tomorrow 11 AM.
+        assertEquals(at(14, 23, 0),
+            LightClockParser.parse("off at 11", now, utc)!!.deadlineMs)
+        assertEquals(at(14, 13, 0),
+            LightClockParser.parse("on at 13:00", now, utc)!!.deadlineMs)
+        assertEquals(at(15, 9, 15),
+            LightClockParser.parse("on at 9:15 am", now, utc)!!.deadlineMs)
+    }
+
+    @Test
+    fun clockRejectsInvalid() {
+        val now = at(14, 12, 8)
+        for (arg in listOf(
+            "on at 25:00", "on at 1:99 pm", "on at 13 pm", "on at banana",
+            "on at", "at 1 pm", "on 1 pm", "off in 30", "on at 0 pm"
+        )) {
+            assertNull(arg, LightClockParser.parse(arg, now, utc))
+        }
+        assertTrue(LightClockParser.looksLike("on at banana"))
+        assertFalse(LightClockParser.looksLike("off in 30"))
+        // Relative timers unchanged.
+        assertEquals(30 * 60_000L, LightTimerParser.parse("off in 30")!!.delayMs)
     }
 }

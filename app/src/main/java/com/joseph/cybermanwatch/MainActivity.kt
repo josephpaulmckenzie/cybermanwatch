@@ -404,6 +404,23 @@ class MainActivity : Activity() {
             addView(secondaryButton("Grant camera access (optional, for 'photo' command)") {
                 requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
             })
+            addView(bodyText(
+                "Texts (optional, for 'text'/'texts' commands): read and " +
+                    "send real SMS from your watch. Every send asks for a " +
+                    "yes/no confirmation on the watch first, showing who " +
+                    "it's going to (last 4 digits only). If Android greys " +
+                    "these out, long-press the CybermanWatch icon → App " +
+                    "info → ⋮ → Allow restricted settings, then grant here."
+            ))
+            addView(secondaryButton("Grant SMS + contacts access (optional, for texts)") {
+                requestPermissions(
+                    arrayOf(
+                        Manifest.permission.SEND_SMS,
+                        Manifest.permission.READ_SMS,
+                        Manifest.permission.READ_CONTACTS
+                    ), 3
+                )
+            })
         })
 
         // ---- Step 4: run ----------------------------------------------
@@ -551,11 +568,15 @@ class MainActivity : Activity() {
                     "lights on/off/50/red/warm/cool/status\n" +
                     "lights movie/night/focus/sunrise/party\n" +
                     "lights off in 30 — timer\n" +
+                    "lights on at 1:00 pm — clock timer\n" +
                     "mac status/lock/sleep/wake/screenshot\n" +
                     "mac say <text> · mac open <app>\n" +
                     "mac clipboard · mac clip <text>\n" +
                     "clip <text> — phone clipboard\n" +
                     "photo / photo front — phone camera\n" +
+                    "texts · texts <name> — read texts\n" +
+                    "text <name> <message> — send text (yes/no first)\n" +
+                    "text reply <message> — answer last texter\n" +
                     "battery — phone + Mac charge\n" +
                     "spark <message> — ask Spark\n" +
                     "status · help",
@@ -833,6 +854,18 @@ class MainActivity : Activity() {
             append("Battery optimization exempt: ").append(if (batteryOk) "yes" else "no — recommended").append("\n")
             append("DND access: ").append(
                 if (nm.isNotificationPolicyAccessGranted) "granted" else "not granted (optional)"
+            ).append("\n")
+            append("SMS + contacts: ").append(
+                when {
+                    SmsStore.canSend(this@MainActivity) &&
+                        SmsStore.canRead(this@MainActivity) &&
+                        SmsStore.canContacts(this@MainActivity) -> "granted"
+                    SmsStore.canSend(this@MainActivity) ||
+                        SmsStore.canRead(this@MainActivity) ||
+                        SmsStore.canContacts(this@MainActivity) ->
+                        "PARTLY granted — tap Grant SMS + contacts above"
+                    else -> "not granted (optional, for texts)"
+                }
             )
         }
     }
