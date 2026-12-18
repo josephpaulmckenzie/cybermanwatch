@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var macHostField: EditText
     private lateinit var macPortField: EditText
     private lateinit var macTokenField: EditText
+    private lateinit var macFingerprintField: EditText
     private lateinit var macStatusLabel: TextView
     private lateinit var relayTopicLabel: TextView
     private lateinit var apiStatusLabel: TextView
@@ -617,6 +618,18 @@ class MainActivity : Activity() {
             )
             addView(macTokenField)
             addView(revealButton(macTokenField, "Mac token"))
+            addView(infoBlock(
+                "Mac camera TLS fingerprint: Command Center prints " +
+                    "it at startup (also in its status). Paste it " +
+                    "here to pair — colons/spaces are fine. If " +
+                    "Command Center's certificate ever rotates, " +
+                    "paste the new fingerprint here to re-pair."))
+            macFingerprintField = input(
+                "Command Center TLS fingerprint (64 hex)",
+                InputType.TYPE_CLASS_TEXT,
+                prefs.macTlsFingerprint
+            )
+            addView(macFingerprintField)
             addView(primaryButton("Save Mac settings") { saveMacSettings() })
             addView(secondaryButton("Test Mac connection") { testMac() })
             macStatusLabel = infoBlock(
@@ -1335,6 +1348,13 @@ class MainActivity : Activity() {
             toast("Enter the Mac IP and pairing token first.")
             return false
         }
+        val fingerprint = macFingerprintField.text.toString().trim()
+        if (fingerprint.isNotEmpty() && !TlsPin.isValid(fingerprint)) {
+            toast("TLS fingerprint must be 64 hex characters " +
+                "(colons/spaces OK) — copy it exactly from " +
+                "Command Center.")
+            return false
+        }
         if (port !in 1..65535) {
             toast("Port must be 1-65535 (agent default is 8765).")
             return false
@@ -1343,6 +1363,7 @@ class MainActivity : Activity() {
             prefs.macHost = host
             prefs.macPort = port
             prefs.macToken = token
+            prefs.macTlsFingerprint = fingerprint
             macStatusLabel.text = "Mac settings saved. Tap 'Test Mac connection'."
             toast("Mac settings saved (token encrypted on this phone).")
             true
@@ -1404,6 +1425,13 @@ class MainActivity : Activity() {
         val port = serverPortField.text.toString().trim().toIntOrNull() ?: 8000
         if (host.isBlank()) {
             toast("Enter the CybermanServer IP first.")
+            return false
+        }
+        val fingerprint = macFingerprintField.text.toString().trim()
+        if (fingerprint.isNotEmpty() && !TlsPin.isValid(fingerprint)) {
+            toast("TLS fingerprint must be 64 hex characters " +
+                "(colons/spaces OK) — copy it exactly from " +
+                "Command Center.")
             return false
         }
         if (port !in 1..65535) {
