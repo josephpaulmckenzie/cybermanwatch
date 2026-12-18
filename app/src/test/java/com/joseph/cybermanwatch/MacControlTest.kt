@@ -657,7 +657,7 @@ class MacControlTest {
             "https://192.168.254.79/", "192.168.254.79.",
             "user@192.168.254.79", "192.168.254.79/api/status")) {
             assertEquals(host,
-                "http://192.168.254.79:8772$path",
+                "https://192.168.254.79:8772$path",
                 MacCameraLanClient.requestUrl(host, path))
         }
         assertEquals("", MacCameraLanClient.requestUrl("", path))
@@ -673,7 +673,7 @@ class MacControlTest {
             assertTrue(host, url.contains(":8772$path"))
             assertFalse(host, url.contains(":8765"))
         }
-        assertEquals("http://[::1]:8772$path",
+        assertEquals("https://[::1]:8772$path",
             MacCameraLanClient.requestUrl("::1", path))
         // The agent client keeps its embedded-port-wins behavior.
         assertEquals("http://192.168.254.79:8765",
@@ -722,27 +722,27 @@ class MacControlTest {
     @Test fun macCameraSensitivityPathAndBlankSetup() {
         // v2.1.7: POST /api/lan/maccamera/sensitivity on :8772.
         assertEquals(
-            "http://192.168.254.79:8772" +
+            "https://192.168.254.79:8772" +
                 "/api/lan/maccamera/sensitivity",
             MacCameraLanClient.requestUrl("192.168.254.79:8765",
                 "/api/lan/maccamera/sensitivity"))
         val noHost = MacCameraLanClient.setSensitivity(
-            "", FAKE_TOKEN, "high")
+            "", FAKE_TOKEN, "a".repeat(64), "high")
         assertEquals(false, noHost["ok"])
         assertTrue(noHost["error"].toString()
             .contains("No Mac address"))
         val noToken = MacCameraLanClient.setSensitivity(
-            "192.168.254.79", "  ", "high")
+            "192.168.254.79", "  ", "a".repeat(64), "high")
         assertEquals(false, noToken["ok"])
         assertTrue(noToken["error"].toString()
             .contains("No Mac token"))
     }
 
     @Test fun macCameraBlankSetupIsDiagnosticNotNull() {
-        val noHost = MacCameraLanClient.status("", FAKE_TOKEN)
+        val noHost = MacCameraLanClient.status("", FAKE_TOKEN, "a".repeat(64))
         assertEquals(false, noHost["ok"])
         assertTrue(noHost["error"].toString().contains("No Mac address"))
-        val noToken = MacCameraLanClient.status("192.168.254.79", "  ")
+        val noToken = MacCameraLanClient.status("192.168.254.79", "  ", "a".repeat(64))
         assertEquals(false, noToken["ok"])
         assertTrue(noToken["error"].toString().contains("No Mac token"))
     }

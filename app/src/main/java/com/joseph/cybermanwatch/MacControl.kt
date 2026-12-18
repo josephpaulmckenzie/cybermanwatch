@@ -755,62 +755,62 @@ object MacCameraLanClient {
     /** ~48M chars of JSON ≈ 36MB of clip; phone clips are ~2-3MB. */
     private const val MAX_RESPONSE_CHARS = 48_000_000
 
-    fun status(host: String, token: String): Map<String, Any?> =
-        request(host, token, "GET", "/api/lan/maccamera/status", null)
+    fun status(host: String, token: String, fingerprint: String): Map<String, Any?> =
+        request(host, token, fingerprint, "GET", "/api/lan/maccamera/status", null)
 
-    fun setArmed(host: String, token: String,
+    fun setArmed(host: String, token: String, fingerprint: String,
                  armed: Boolean): Map<String, Any?> =
-        request(host, token, "POST", "/api/lan/maccamera/arm",
+        request(host, token, fingerprint, "POST", "/api/lan/maccamera/arm",
             MiniJson.stringify(linkedMapOf("armed" to armed)))
 
     /** Mac camera motion sensitivity (v2.1.7 / CC v1.8.7):
      *  "low"|"medium"|"high", applies live + persists on the Mac. */
-    fun setSensitivity(host: String, token: String,
+    fun setSensitivity(host: String, token: String, fingerprint: String,
                        sensitivity: String): Map<String, Any?> =
-        request(host, token, "POST", "/api/lan/maccamera/sensitivity",
+        request(host, token, fingerprint, "POST", "/api/lan/maccamera/sensitivity",
             MiniJson.stringify(
                 linkedMapOf("sensitivity" to sensitivity)))
 
     /** Mac camera capture mode (v2.1.8): "photo"|"photo_video"|"video",
      *  applies live + persists on the Mac. Status replies carry
      *  captureMode/recording in the macCamera map. */
-    fun setCaptureMode(host: String, token: String,
+    fun setCaptureMode(host: String, token: String, fingerprint: String,
                        captureMode: String): Map<String, Any?> =
-        request(host, token, "POST", "/api/lan/maccamera/capture-mode",
+        request(host, token, fingerprint, "POST", "/api/lan/maccamera/capture-mode",
             MiniJson.stringify(
                 linkedMapOf("captureMode" to captureMode)))
 
     /** Live-view session; auto-expires server-side if frames stop.
      *  (Wire path keeps Command Center's /preview name.) */
-    fun setLiveView(host: String, token: String,
+    fun setLiveView(host: String, token: String, fingerprint: String,
                    on: Boolean): Map<String, Any?> =
-        request(host, token, "POST", "/api/lan/maccamera/preview",
+        request(host, token, fingerprint, "POST", "/api/lan/maccamera/preview",
             MiniJson.stringify(linkedMapOf("on" to on)))
 
-    fun frame(host: String, token: String): Map<String, Any?> =
-        request(host, token, "GET", "/api/lan/maccamera/frame", null)
+    fun frame(host: String, token: String, fingerprint: String): Map<String, Any?> =
+        request(host, token, fingerprint, "GET", "/api/lan/maccamera/frame", null)
 
     /** Camera alert list (v2.1.4): {ok,alerts:[{name,timeUnixMs,
      *  size,source}]}. Same host normalization + token auth. */
-    fun alerts(host: String, token: String,
+    fun alerts(host: String, token: String, fingerprint: String,
                limit: Int = CameraAlertsLogic.MAX_ALERTS):
             Map<String, Any?> =
-        request(host, token, "GET",
+        request(host, token, fingerprint, "GET",
             CameraAlertsLogic.alertsPath(limit), null)
 
     /** One alert image (v2.1.4): {ok,name,imageBase64}. Also used
      *  with a video alert's thumbnailName for its tile. */
-    fun alertImage(host: String, token: String,
+    fun alertImage(host: String, token: String, fingerprint: String,
                    name: String): Map<String, Any?> =
-        request(host, token, "GET",
+        request(host, token, fingerprint, "GET",
             CameraAlertsLogic.alertPath(name), null)
 
     /** One alert clip (v2.1.8): GET with an .mp4 name returns
      *  {ok,name,type:"video",videoBase64}. Longer read timeout:
      *  a 12s clip base64s to a few MB over the LAN. */
-    fun alertVideo(host: String, token: String,
+    fun alertVideo(host: String, token: String, fingerprint: String,
                    name: String): Map<String, Any?> =
-        request(host, token, "GET",
+        request(host, token, fingerprint, "GET",
             CameraAlertsLogic.alertPath(name), null,
             readTimeoutMs = 30_000)
 
@@ -822,22 +822,22 @@ object MacCameraLanClient {
      * auth as the camera routes. Unknown actions / bad levels are
      * refused here, before any request is sent.
      */
-    fun videoMac(host: String, token: String, action: String,
+    fun videoMac(host: String, token: String, fingerprint: String, action: String,
                  level: Int? = null): Map<String, Any?> {
         val body = videoBody(action, level)
             ?: return failure(
                 "Unknown Mac video action '$action' (play/pause/" +
                     "toggle/volumeUp/volumeDown/setVolume + level " +
                     "0-100). Nothing was sent.")
-        return request(host, token, "POST", "/api/lan/video/mac",
+        return request(host, token, fingerprint, "POST", "/api/lan/video/mac",
             body, feature = "Mac-video")
     }
 
     /** GET /api/lan/video/mac/status ->
      *  {ok,frontmostApp,isBrowser,volume}. */
-    fun videoMacStatus(host: String,
-                       token: String): Map<String, Any?> =
-        request(host, token, "GET", "/api/lan/video/mac/status",
+    fun videoMacStatus(host: String, token: String,
+                       fingerprint: String): Map<String, Any?> =
+        request(host, token, fingerprint, "GET", "/api/lan/video/mac/status",
             null, feature = "Mac-video")
 
     /** Validated JSON body for [videoMac], or null when the action
@@ -855,7 +855,10 @@ object MacCameraLanClient {
 
     /** Normalized request URL; embedded agent port never overrides 8772. */
     internal fun requestUrl(host: String, path: String): String {
+        // TLS only (Command Center PR #3): https, pinned cert,
+        // never a plain-HTTP fallback.
         val base = MacHttp.baseUrlFixedPort(host, PORT)
+            .replaceFirst("http://", "https://")
         return if (base.isEmpty()) "" else base + path
     }
 
@@ -921,7 +924,7 @@ object MacCameraLanClient {
         }
     }
 
-    private fun request(host: String, token: String, method: String,
+    private fun request(host: String, token: String, fingerprint: String, method: String,
                         path: String, body: String?,
                         readTimeoutMs: Int = 8_000,
                         feature: String = "Mac-camera"):
@@ -933,10 +936,22 @@ object MacCameraLanClient {
         if (token.trim().isEmpty())
             return failure("No Mac token saved — set up Mac " +
                 "control in Settings first.")
+        if (!TlsPin.isValid(fingerprint))
+            return failure("Mac camera TLS fingerprint not paired " +
+                "yet — update Command Center on your Mac, note the " +
+                "fingerprint it prints at startup, and enter it in " +
+                "CybermanWatch Settings (Mac section). Nothing was " +
+                "sent.")
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlText).openConnection()
-                as HttpURLConnection).apply {
+                as javax.net.ssl.HttpsURLConnection).apply {
+                // Pinning is the trust decision (self-signed cert,
+                // IP host): the TrustManager already verified the
+                // exact fingerprint + validity in the handshake.
+                sslSocketFactory = TlsPin.socketFactory(fingerprint)
+                hostnameVerifier =
+                    javax.net.ssl.HostnameVerifier { _, _ -> true }
                 requestMethod = method
                 connectTimeout = 3_000
                 readTimeout = readTimeoutMs
@@ -993,6 +1008,14 @@ object MacCameraLanClient {
                     "${MacHttp.displayHostFixedPort(host, PORT)} " +
                     "sent a reply I couldn't read (HTTP $code, " +
                     "malformed JSON).", code)
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            failure("Mac camera certificate doesn't match the " +
+                "pinned fingerprint — Command Center's certificate " +
+                "may have rotated, or something else answered. " +
+                "Check the fingerprint Command Center prints at " +
+                "startup and re-pair it in CybermanWatch Settings " +
+                "(Mac section). Nothing was sent. " +
+                "(${e.javaClass.simpleName})")
         } catch (e: Exception) {
             failure(transportError(host, e, token, feature))
         } finally {

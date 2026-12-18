@@ -239,11 +239,11 @@ class WebsiteVideoTest {
 
     @Test fun macVideoLanPathAndBody() {
         assertEquals(
-            "http://192.168.254.79:8772/api/lan/video/mac",
+            "https://192.168.254.79:8772/api/lan/video/mac",
             MacCameraLanClient.requestUrl("192.168.254.79:8765",
                 "/api/lan/video/mac"))
         assertEquals(
-            "http://192.168.254.79:8772/api/lan/video/mac/status",
+            "https://192.168.254.79:8772/api/lan/video/mac/status",
             MacCameraLanClient.requestUrl("192.168.254.79",
                 "/api/lan/video/mac/status"))
         assertEquals("{\"action\":\"pause\"}",
@@ -262,22 +262,22 @@ class WebsiteVideoTest {
     }
 
     @Test fun macVideoLanBlankSetupAndBadAction() {
-        val noHost = MacCameraLanClient.videoMac("", "tok", "pause")
+        val noHost = MacCameraLanClient.videoMac("", "tok", "a".repeat(64), "pause")
         assertEquals(false, noHost["ok"])
         assertTrue(noHost["error"].toString()
             .contains("No Mac address"))
         val noToken = MacCameraLanClient.videoMac(
-            "192.168.254.79", "  ", "pause")
+            "192.168.254.79", "  ", "a".repeat(64), "pause")
         assertEquals(false, noToken["ok"])
         assertTrue(noToken["error"].toString()
             .contains("No Mac token"))
         val bad = MacCameraLanClient.videoMac(
-            "192.168.254.79", "tok", "rewind")
+            "192.168.254.79", "tok", "a".repeat(64), "rewind")
         assertEquals(false, bad["ok"])
         assertTrue(bad["error"].toString()
             .contains("Unknown Mac video action"))
         val noHostStatus =
-            MacCameraLanClient.videoMacStatus("", "tok")
+            MacCameraLanClient.videoMacStatus("", "tok", "a".repeat(64))
         assertEquals(false, noHostStatus["ok"])
     }
 

@@ -1141,7 +1141,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         bg("macVideo") {
             val resp = MacCameraLanClient.videoMac(
-                prefs.macHost, prefs.macToken, action)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, action)
             ui { toast(VideoText.macReply(resp)) }
         }
     }
@@ -1377,7 +1377,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         bg("macCamCapture") {
             val resp = MacCameraLanClient.setCaptureMode(
-                prefs.macHost, prefs.macToken, option)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, option)
             ui {
                 if (resp["ok"] == false) {
                     toast(resp["error"].asStr()
@@ -1414,7 +1414,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         bg("macCamSensitivity") {
             val resp = MacCameraLanClient.setSensitivity(
-                prefs.macHost, prefs.macToken, option)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, option)
             ui {
                 if (resp["ok"] == false) {
                     toast(resp["error"].asStr()
@@ -1507,7 +1507,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         bg("macCamStatus") {
             val resp = MacCameraLanClient.status(
-                prefs.macHost, prefs.macToken)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint)
             ui {
                 val status = resp["macCamera"].asMap()
                 macCamArmed = status?.get("armed") as? Boolean
@@ -1565,7 +1565,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         macCamState.text = macShort
         bg("macCamArm") {
             val resp = MacCameraLanClient.setArmed(
-                prefs.macHost, prefs.macToken, target)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, target)
             ui {
                 when {
                     resp["ok"] == false -> toast(
@@ -1611,14 +1611,14 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             open = false
             thread {
                 MacCameraLanClient.setLiveView(
-                    prefs.macHost, prefs.macToken, false)
+                    prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, false)
             }
             refreshMacCamera()
         }
         dialog.show()
         thread {
             val start = MacCameraLanClient.setLiveView(
-                prefs.macHost, prefs.macToken, true)
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, true)
             if (start["ok"] == false) {
                 handler.post {
                     if (open) statusLine.text =
@@ -1629,7 +1629,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             }
             while (open) {
                 val resp = MacCameraLanClient.frame(
-                    prefs.macHost, prefs.macToken)
+                    prefs.macHost, prefs.macToken, prefs.macTlsFingerprint)
                 val b64 = resp["frameBase64"].asStr()
                 if (b64 != null) {
                     val jpeg = try {
@@ -1686,7 +1686,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         } else {
             bg("alertsMac") {
                 val resp = MacCameraLanClient.alerts(
-                    prefs.macHost, prefs.macToken)
+                    prefs.macHost, prefs.macToken, prefs.macTlsFingerprint)
                 ui {
                     macAlertsLoaded = true
                     if (resp["ok"] == false) {
@@ -1984,7 +1984,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         if (!prefs.isMacConfigured()) return null
         val resp = MacCameraLanClient.alertImage(
-            prefs.macHost, prefs.macToken, name)
+            prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, name)
         val b64 = CameraAlertsLogic.parseAlertImage(resp)
             ?: return null
         return decodeBase64Capped(b64, cap)
@@ -2024,7 +2024,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         if (!prefs.isMacConfigured()) return null
         val resp = MacCameraLanClient.alertVideo(
-            prefs.macHost, prefs.macToken, alert.name)
+            prefs.macHost, prefs.macToken, prefs.macTlsFingerprint, alert.name)
         val b64 = CameraAlertsLogic.parseAlertVideo(resp)
             ?: return null
         return decodeBase64Capped(

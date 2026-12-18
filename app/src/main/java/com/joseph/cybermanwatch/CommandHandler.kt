@@ -617,9 +617,9 @@ class CommandHandler(private val context: Context) {
         if (action is MacCommandParser.MacAction.Video) {
             val resp = if (action.action == VideoAction.STATUS)
                 MacCameraLanClient.videoMacStatus(
-                    prefs.macHost, prefs.macToken)
+                    prefs.macHost, prefs.macToken, prefs.macTlsFingerprint)
             else MacCameraLanClient.videoMac(
-                prefs.macHost, prefs.macToken,
+                prefs.macHost, prefs.macToken, prefs.macTlsFingerprint,
                 action.action.wire, action.level)
             return if (action.action == VideoAction.STATUS)
                 VideoText.macStatusReply(resp)

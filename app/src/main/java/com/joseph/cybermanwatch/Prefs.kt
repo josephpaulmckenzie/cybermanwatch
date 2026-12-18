@@ -170,6 +170,15 @@ class Prefs(context: Context) {
             }
         }
 
+    /** SHA-256 fingerprint (64 hex) of Command Center's LAN TLS
+     *  certificate, pinned at pairing. Not a secret. Empty = not
+     *  paired for TLS; Mac-camera calls then fail closed. */
+    var macTlsFingerprint: String
+        get() = sp.getString(KEY_MAC_TLS_FINGERPRINT, "") ?: ""
+        set(value) = sp.edit()
+            .putString(KEY_MAC_TLS_FINGERPRINT,
+                TlsPin.normalize(value) ?: value.trim()).apply()
+
     fun isMacConfigured(): Boolean = macHost.isNotBlank() && macToken.isNotBlank()
 
     // --- Spark relay (ntfy.envs.net pipe; topic is the only secret) ---
@@ -366,6 +375,7 @@ class Prefs(context: Context) {
         private const val KEY_AIDOT_BULBS = "aidot_selected_bulbs"
         private const val KEY_AIDOT_TERMINAL = "aidot_terminal_id"
         private const val KEY_AIDOT_CACHE = "aidot_cache_enc"
+        private const val KEY_MAC_TLS_FINGERPRINT = "mac_tls_fingerprint"
         private const val KEY_MAC_HOST = "mac_host"
         private const val KEY_MAC_PORT = "mac_port"
         private const val KEY_MAC_TOKEN = "mac_token_enc"

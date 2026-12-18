@@ -89,7 +89,7 @@ class CameraAlertsTest {
             CameraAlertsLogic.alertPath("mac alert/1.jpg"))
         // Through the LAN client: host normalization + :8772 kept.
         assertEquals(
-            "http://192.168.254.79:8772/api/lan/camera/alerts?limit=30",
+            "https://192.168.254.79:8772/api/lan/camera/alerts?limit=30",
             MacCameraLanClient.requestUrl("192.168.254.79:8765",
                 CameraAlertsLogic.alertsPath()))
     }
