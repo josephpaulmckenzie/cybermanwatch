@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var relayTopicLabel: TextView
     private lateinit var apiStatusLabel: TextView
     private lateinit var apiTokenLabel: TextView
+    private lateinit var apiFingerprintLabel: TextView
     private var shownApiToken: String = ""
     private lateinit var serverHostField: EditText
     private lateinit var serverPortField: EditText
@@ -649,13 +650,15 @@ class MainActivity : Activity() {
                 "Lets Cyberman Command Center on your Mac drive this " +
                     "phone over your home Wi-Fi: battery, ring, photo, " +
                     "lights, music, texts, clipboard, Spark. LAN ONLY — " +
-                    "plain HTTP with a token, same trust model as the " +
-                    "CybermanMac agent. Never port-forward port 8770. " +
-                    "Off by default; only runs while the bridge runs. " +
-                    "Generate a token here (shown once — only its hash " +
-                    "is stored), then paste this phone's IP + the token " +
-                    "into Command Center Settings on your Mac. " +
-                    "Regenerating revokes the old token."
+                    "HTTPS with a pinned certificate + token. Never " +
+                    "port-forward port 8770. Off by default; only runs " +
+                    "while the bridge runs. Generate a token here " +
+                    "(shown once — only its hash is stored), then paste " +
+                    "this phone's IP + the token + the TLS fingerprint " +
+                    "below into Command Center Settings on your Mac. " +
+                    "Regenerating revokes the old token. The plain-HTTP " +
+                    "rollback below is only for recovery if pairing " +
+                    "breaks — leave it off normally."
             ))
             addView(styleCheck(CheckBox(this@MainActivity).apply {
                 text = "Enable phone API on port 8770"
@@ -666,6 +669,20 @@ class MainActivity : Activity() {
                     refreshStatus()
                 }
             }))
+            addView(styleCheck(CheckBox(this@MainActivity).apply {
+                text = "Plain HTTP rollback (recovery only — TLS off)"
+                isChecked = prefs.phoneApiHttpRollback
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.phoneApiHttpRollback = checked
+                    PhoneApi.refresh(this@MainActivity)
+                    refreshStatus()
+                }
+            }))
+            apiFingerprintLabel = infoBlock("", mono = true, size = 13.5f)
+            addView(apiFingerprintLabel)
+            addView(secondaryButton("Copy TLS fingerprint") {
+                copyApiFingerprint()
+            })
             apiStatusLabel = infoBlock("", mono = true, size = 13.5f)
             addView(apiStatusLabel)
             apiTokenLabel = infoBlock(
@@ -1296,6 +1313,14 @@ class MainActivity : Activity() {
                 }
             }
         }
+        if (::apiFingerprintLabel.isInitialized) {
+            // Fingerprint is safe to show/copy (not a secret); the
+            // private key never leaves the AndroidKeyStore.
+            apiFingerprintLabel.text =
+                "TLS fingerprint (paste into Command Center Settings):\n" +
+                    (PhoneTls.fingerprintDisplay()
+                        ?: "unavailable — certificate generation failed")
+        }
     }
 
     private fun saveAiDotLogin(): Boolean {
@@ -1447,6 +1472,21 @@ class MainActivity : Activity() {
                 "CybermanWatch Command Center token", shownApiToken)
         )
         toast("Token copied. Paste it into Command Center on your Mac.")
+    }
+
+    private fun copyApiFingerprint() {
+        val fingerprint = PhoneTls.fingerprintDisplay()
+        if (fingerprint == null) {
+            toast("TLS fingerprint unavailable — certificate failed.")
+            return
+        }
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText(
+                "CybermanWatch phone API TLS fingerprint", fingerprint)
+        )
+        toast("Fingerprint copied. Paste it into Command Center " +
+            "Settings (Phone TLS fingerprint) on your Mac.")
     }
 
     private fun saveServerSettings(): Boolean {
