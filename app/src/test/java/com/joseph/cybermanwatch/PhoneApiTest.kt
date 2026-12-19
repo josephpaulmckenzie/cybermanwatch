@@ -273,4 +273,34 @@ class PhoneApiTest {
         assertNull(ApiRoutes.resolve("DELETE", "/api/camera/alert"))
         assertNull(ApiRoutes.resolve("GET", "/api/camera/alertsX"))
     }
+
+    @Test fun cameraAlertDeleteRoute() {
+        // v2.3.1: DELETE /api/camera/alerts/<name> only.
+        assertEquals(ApiRoute.CAMERA_ALERT_DELETE,
+            ApiRoutes.resolve("DELETE",
+                "/api/camera/alerts/cyberman-motion-a.jpg"))
+        assertEquals(ApiRoute.CAMERA_ALERT_DELETE,
+            ApiRoutes.resolve("delete",
+                "/api/camera/alerts/cyberman-motion-a.mp4"))
+        assertNull(ApiRoutes.resolve("GET",
+            "/api/camera/alerts/cyberman-motion-a.jpg"))
+        assertNull(ApiRoutes.resolve("POST",
+            "/api/camera/alerts/cyberman-motion-a.jpg"))
+        assertNull(ApiRoutes.resolve("DELETE", "/api/camera/alerts"))
+        assertNull(ApiRoutes.resolve("DELETE", "/api/camera/alerts/"))
+        // Name extraction: percent-decoded, "+" stays literal, and
+        // encoded traversal decodes so validation can refuse it.
+        assertEquals("cyberman-motion-a.jpg",
+            ApiRoutes.alertDeleteName(
+                "/api/camera/alerts/cyberman-motion-a.jpg"))
+        assertEquals("../cyberman-motion-a.jpg",
+            ApiRoutes.alertDeleteName(
+                "/api/camera/alerts/%2e%2e%2fcyberman-motion-a.jpg"))
+        assertEquals("cyberman-motion-a+b.jpg",
+            ApiRoutes.alertDeleteName(
+                "/api/camera/alerts/cyberman-motion-a+b.jpg"))
+        assertNull(ApiRoutes.alertDeleteName("/api/camera/alerts"))
+        assertNull(ApiRoutes.alertDeleteName("/api/camera/alerts/"))
+        assertNull(ApiRoutes.alertDeleteName("/api/status"))
+    }
 }

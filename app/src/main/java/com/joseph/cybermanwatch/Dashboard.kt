@@ -2090,6 +2090,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         lateinit var prevBtn: Button
         lateinit var nextBtn: Button
+        lateinit var deleteBtn: Button
         lateinit var dialog: AlertDialog
         var cacheFile: File? = null
 
@@ -2164,6 +2165,10 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 CameraAlertsLogic.navTarget(index, 1, list.size) != null
             prevBtn.alpha = if (prevBtn.isEnabled) 1f else 0.35f
             nextBtn.alpha = if (nextBtn.isEnabled) 1f else 0.35f
+            // Delete (v2.3.1) only for alerts whose files are on
+            // this phone; Mac/server copies aren't ours to delete.
+            deleteBtn.visibility =
+                if (alert.fromPhoneLocal) View.VISIBLE else View.GONE
             // Save button follows the current alert type.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
                 if (alert.isVideo) "Save .mp4" else "Save .jpg"
@@ -2263,6 +2268,68 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             setPadding(dp(16), dp(4), dp(16), 0)
             addView(prevBtn); addView(counter); addView(nextBtn)
         }
+        // Delete this phone alert (v2.3.1): confirm first, then
+        // photo+video+thumbnail files go, the strip/View all
+        // refresh, and the viewer closes (its list is now stale).
+        deleteBtn = btn("Delete alert") {
+            val alert = list[index]
+            if (!alert.fromPhoneLocal) return@btn
+            AlertDialog.Builder(activity)
+                .setTitle("Delete this phone alert?")
+                .setMessage(
+                    "${alert.name}\n\nThe photo, video and " +
+                        "thumbnail files for this alert will be " +
+                        "deleted from this phone. This can't be " +
+                        "undone.")
+                .setPositiveButton("Delete") { _, _ ->
+                    stopPlayback()
+                    bg("alertDelete") {
+                        val result = SecurityCamera
+                            .deleteLocalAlert(activity, alert.name)
+                        ui {
+                            when {
+                                result == null ->
+                                    toast("Couldn't delete that alert.")
+                                result.failed.isNotEmpty() ->
+                                    toast("Couldn't delete: " +
+                                        result.failed
+                                            .joinToString(", "))
+                                result.deleted.isEmpty() -> {
+                                    toast("That alert is already gone.")
+                                    dialog.dismiss()
+                                    refreshAlerts(force = true)
+                                }
+                                else -> {
+                                    alertCache.remove(alert.cacheKey)
+                                    alertCache.remove(
+                                        alert.thumbCacheKey)
+                                    phoneAlerts = phoneAlerts
+                                        .filterNot {
+                                            it.cacheKey ==
+                                                alert.cacheKey
+                                        }
+                                    renderAlerts()
+                                    toast("Alert deleted.")
+                                    dialog.dismiss()
+                                    refreshAlerts(force = true)
+                                }
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }.apply {
+            setTextColor(errColor)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(8)
+            }
+        }
         var downX = 0f
         val swipe = View.OnTouchListener { _, event ->
             when (event.action) {
@@ -2287,6 +2354,7 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(mediaFrame); addView(caption); addView(navRow)
+            addView(deleteBtn)
         }
         dialog = AlertDialog.Builder(activity)
             .setTitle("Camera alert")

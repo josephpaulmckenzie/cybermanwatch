@@ -54,6 +54,14 @@ Messages from anyone else who finds your bot are ignored.
 > ignores stale queued commands and duplicate updates, expires old
 > reply targets, and reports the bridge's real running state.
 >
+> **Upgrading to 2.3.1:** just install it over 2.3.0 — same signing
+> key, no uninstall, settings/pairing carry over. New: **delete a
+> phone camera alert** — open a phone alert in Recent alerts / View
+> all and tap **Delete alert** (confirm first); its photo, video and
+> thumbnail files are deleted from the phone. Command Center can do
+> the same over the phone API with
+> `DELETE /api/camera/alerts/<name>` (same token as the alert list).
+>
 > **Upgrading to 2.1.7:** just install it over 2.1.6 — same signing
 > key, no uninstall, settings/pairing carry over. New: **motion
 > sensitivity controls in the dashboard** — the **Security Cameras**

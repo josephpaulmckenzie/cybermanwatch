@@ -1,5 +1,6 @@
 package com.joseph.cybermanwatch
 
+import java.io.File
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -59,6 +60,14 @@ data class CameraAlert(
     /** Cache key for this alert's thumbnail image bytes. */
     val thumbCacheKey: String get() = "$cacheKey#thumb"
 }
+
+/** Outcome of deleting one phone-local alert's files (v2.3.1). */
+data class AlertDeleteResult(
+    /** File names actually deleted. */
+    val deleted: List<String>,
+    /** File names that existed but could not be deleted. */
+    val failed: List<String>
+)
 
 object CameraAlertsLogic {
     const val MAX_ALERTS = 30
@@ -487,6 +496,55 @@ object CameraAlertsLogic {
         return n
     }
 
+    /**
+     * Every file belonging to one phone-local alert (v2.3.1):
+     * the photo, the paired video and the thumbnail variants of
+     * the same stamp, whichever name of the alert was given
+     * (photo, mp4 or -thumb.jpg). Null when [name] is not a valid
+     * local alert name (traversal, separators, wrong shape) —
+     * callers refuse with 400 and delete nothing.
+     */
+    fun alertDeleteNames(name: String?): List<String>? {
+        val valid = validLocalAlertName(name) ?: return null
+        var stem = stemOf(valid) ?: return null
+        if (stem.lowercase(Locale.US).endsWith("-thumb")) {
+            stem = stem.dropLast("-thumb".length)
+        }
+        if (stem.isEmpty()) return null
+        return listOf(
+            "$stem.jpg", "$stem.jpeg", "$stem.mp4",
+            "$stem-thumb.jpg", "$stem-thumb.jpeg")
+    }
+
+    /**
+     * Deletes [name]'s photo+video+thumbnail files from [dir]
+     * (v2.3.1; dashboard Delete button + DELETE
+     * /api/camera/alerts/<name> share this). Null = invalid name,
+     * nothing touched. Missing variants are fine; a result with
+     * no deleted and no failed names means the alert did not
+     * exist (404). Each file's canonical path must stay inside
+     * [dir], so a symlink pointing out is refused, not followed.
+     */
+    fun deleteLocalAlertFiles(dir: File,
+                              name: String?): AlertDeleteResult? {
+        val names = alertDeleteNames(name) ?: return null
+        val canonicalDir = dir.canonicalPath
+        val deleted = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (candidate in names) {
+            val file = File(dir, candidate)
+            if (!file.exists()) continue
+            val inside = file.canonicalPath.startsWith(
+                canonicalDir + File.separator)
+            if (!inside || !file.isFile || !file.delete()) {
+                failed += candidate
+            } else {
+                deleted += candidate
+            }
+        }
+        return AlertDeleteResult(deleted, failed)
+    }
+
     /** Byte cap for serving one local alert file. */
     fun localAlertCapBytes(name: String): Long =
         if (isVideoName(name)) 32L * 1024 * 1024 else 8L * 1024 * 1024
@@ -570,6 +628,12 @@ class AlertImageCache(
             totalBytes -= eldest.value.size
             it.remove()
         }
+    }
+
+    /** Drop one entry (alert deleted, v2.3.1). */
+    @Synchronized
+    fun remove(key: String) {
+        entries.remove(key)?.let { totalBytes -= it.size }
     }
 
     @Synchronized

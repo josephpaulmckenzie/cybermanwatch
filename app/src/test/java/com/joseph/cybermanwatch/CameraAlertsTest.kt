@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -487,6 +489,94 @@ class CameraAlertsTest {
         assertFalse(CameraAlertsLogic.rangeUnsatisfiable(
             "bytes=0-99", 1000))
         assertFalse(CameraAlertsLogic.rangeUnsatisfiable(null, 1000))
+    }
+
+    @Test fun alertDeleteNamesCoverPhotoVideoThumb() {
+        val expected = listOf(
+            "cyberman-motion-a.jpg", "cyberman-motion-a.jpeg",
+            "cyberman-motion-a.mp4",
+            "cyberman-motion-a-thumb.jpg",
+            "cyberman-motion-a-thumb.jpeg")
+        // Whichever file of the alert is named, the whole set goes.
+        assertEquals(expected, CameraAlertsLogic
+            .alertDeleteNames("cyberman-motion-a.jpg"))
+        assertEquals(expected, CameraAlertsLogic
+            .alertDeleteNames("cyberman-motion-a.mp4"))
+        assertEquals(expected, CameraAlertsLogic
+            .alertDeleteNames("cyberman-motion-a-thumb.jpg"))
+        // Traversal / wrong shape: refuse, delete nothing.
+        assertNull(CameraAlertsLogic.alertDeleteNames(
+            "../cyberman-motion-a.jpg"))
+        assertNull(CameraAlertsLogic.alertDeleteNames(
+            "cyberman-motion-a/b.jpg"))
+        assertNull(CameraAlertsLogic.alertDeleteNames("evil.jpg"))
+        assertNull(CameraAlertsLogic.alertDeleteNames(
+            "cyberman-motion-a.png"))
+        assertNull(CameraAlertsLogic.alertDeleteNames(null))
+    }
+
+    @Test fun deleteLocalAlertFilesDeletesWholeAlertOnly() {
+        val dir = Files.createTempDirectory("alerts").toFile()
+        try {
+            for (name in listOf(
+                "cyberman-motion-a.jpg", "cyberman-motion-a.mp4",
+                "cyberman-motion-a-thumb.jpg",
+                "cyberman-motion-b.jpg")) {
+                File(dir, name).writeBytes(byteArrayOf(1))
+            }
+            val result = CameraAlertsLogic.deleteLocalAlertFiles(
+                dir, "cyberman-motion-a.mp4")!!
+            assertEquals(
+                setOf("cyberman-motion-a.jpg",
+                    "cyberman-motion-a.mp4",
+                    "cyberman-motion-a-thumb.jpg"),
+                result.deleted.toSet())
+            assertTrue(result.failed.isEmpty())
+            assertFalse(File(dir, "cyberman-motion-a.jpg").exists())
+            assertFalse(File(dir, "cyberman-motion-a.mp4").exists())
+            assertFalse(
+                File(dir, "cyberman-motion-a-thumb.jpg").exists())
+            // The other alert is untouched.
+            assertTrue(File(dir, "cyberman-motion-b.jpg").exists())
+            // Second delete: valid name, nothing there (404 case).
+            val again = CameraAlertsLogic.deleteLocalAlertFiles(
+                dir, "cyberman-motion-a.mp4")!!
+            assertTrue(again.deleted.isEmpty())
+            assertTrue(again.failed.isEmpty())
+            // Invalid name: null, and nothing is touched.
+            assertNull(CameraAlertsLogic.deleteLocalAlertFiles(
+                dir, "../cyberman-motion-b.jpg"))
+            assertTrue(File(dir, "cyberman-motion-b.jpg").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun deleteLocalAlertFilesRefusesSymlinkEscape() {
+        val dir = Files.createTempDirectory("alerts").toFile()
+        val outside = Files.createTempFile("outside", ".jpg").toFile()
+        try {
+            outside.writeBytes(byteArrayOf(1))
+            Files.createSymbolicLink(
+                File(dir, "cyberman-motion-a.jpg").toPath(),
+                outside.toPath())
+            val result = CameraAlertsLogic.deleteLocalAlertFiles(
+                dir, "cyberman-motion-a.jpg")!!
+            assertTrue(result.deleted.isEmpty())
+            assertEquals(listOf("cyberman-motion-a.jpg"),
+                result.failed)
+            assertTrue(outside.exists())
+        } finally {
+            dir.deleteRecursively(); outside.delete()
+        }
+    }
+
+    @Test fun alertImageCacheRemove() {
+        val cache = AlertImageCache()
+        cache.put("k", byteArrayOf(1, 2, 3))
+        cache.remove("k")
+        assertNull(cache.get("k"))
+        assertEquals(0, cache.size())
     }
 
     @Test fun alertWireMapsShape() {
