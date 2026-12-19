@@ -1182,6 +1182,7 @@ object PhoneApi {
                 // (fail closed) — never a silent HTTP fallback. The
                 // rollback toggle is the only way to plain HTTP.
                 val socket: ServerSocket = if (useTls) {
+                    PhoneTls.init(context)
                     val ssl = PhoneTls.serverSocketFactory()
                         .createServerSocket() as SSLServerSocket
                     ssl.enabledProtocols =
