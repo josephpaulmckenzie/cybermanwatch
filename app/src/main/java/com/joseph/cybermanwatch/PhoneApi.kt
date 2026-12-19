@@ -14,6 +14,7 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import javax.net.ssl.SSLServerSocket
 import kotlin.concurrent.thread
 
 /**
@@ -23,8 +24,11 @@ import kotlin.concurrent.thread
  * use (CommandHandler / AiDotController / SmsStore / ClipHistoryStore /
  * Spark relay). No shell/terminal endpoint, ever.
  *
- * Security model (mirrors the CybermanMac agent): home LAN only, plain
- * HTTP, Bearer token on every request. Only the token's SHA-256 hash is
+ * Security model: home LAN only, pinned TLS (self-signed cert in the
+ * AndroidKeyStore; Command Center pins its SHA-256 fingerprint — see
+ * PhoneTls), Bearer token on every request. Plain HTTP only via the
+ * explicit rollback toggle in Settings, never as a silent fallback.
+ * Only the token's SHA-256 hash is
  * stored; the token itself is shown once in settings. Constant-time
  * compare, failed-auth rate limit with lockout. Default OFF; runs only
  * while the bridge runs and Joseph enables it. Never port-forward :8770.
@@ -476,6 +480,7 @@ object PhoneApiDispatch {
                 SmsStore.canRead(context)),
             "api" to linkedMapOf<String, Any?>(
                 "running" to PhoneApi.isRunning,
+                "tls" to PhoneApi.isTls,
                 "address" to PhoneApi.boundAddress,
                 "lockout" to PhoneApi.lockoutText()
             ),
@@ -1066,6 +1071,9 @@ object PhoneApi {
 
     @Volatile var isRunning: Boolean = false
         private set
+    /** True when the running server is TLS; false = rollback HTTP. */
+    @Volatile var isTls: Boolean = false
+        private set
     @Volatile var boundAddress: String? = null
         private set
     @Volatile var lastError: String? = null
@@ -1104,6 +1112,10 @@ object PhoneApi {
             lanIp != boundAddress) {
             stop()
         }
+        // TLS/rollback toggle flipped while running: restart in the
+        // newly selected transport.
+        val wantTls = PhoneTlsLogic.useTls(prefs.phoneApiHttpRollback)
+        if (isRunning && isTls != wantTls) stop()
         start()
     }
 
@@ -1124,7 +1136,9 @@ object PhoneApi {
             !prefs.phoneApiEnabled -> "off (enable in Command Center card)"
             prefs.phoneApiTokenHash.isBlank() ->
                 "on, but no token yet — generate one in the app"
-            isRunning -> "running at http://${boundAddress ?: lanIpv4() ?: "?"}:$PORT" +
+            isRunning -> "running at ${if (isTls) "https" else "http"}://" +
+                "${boundAddress ?: lanIpv4() ?: "?"}:$PORT" +
+                (if (isTls) " (TLS pinned)" else " (HTTP rollback)") +
                 (lockoutText()?.let { " ($it)" } ?: "")
             !BridgeService.isRunning -> "on, waiting for bridge to start"
             lastError != null -> "on, but failed to start: $lastError"
@@ -1162,7 +1176,21 @@ object PhoneApi {
             val handler = handlerRef ?: return
             try {
                 val lanIp = lanIpv4()
-                val socket = ServerSocket()
+                val useTls = PhoneTlsLogic.useTls(
+                    Prefs(context).phoneApiHttpRollback)
+                // TLS on: cert failure throws and the API stays down
+                // (fail closed) — never a silent HTTP fallback. The
+                // rollback toggle is the only way to plain HTTP.
+                val socket: ServerSocket = if (useTls) {
+                    val ssl = PhoneTls.serverSocketFactory()
+                        .createServerSocket() as SSLServerSocket
+                    ssl.enabledProtocols =
+                        PhoneTls.enabledProtocols(ssl.supportedProtocols)
+                    ssl.needClientAuth = false
+                    ssl
+                } else {
+                    ServerSocket()
+                }
                 socket.reuseAddress = true
                 // Bind the LAN interface when we can identify it; the
                 // token is the real gate either way (LAN-only warning
@@ -1174,6 +1202,7 @@ object PhoneApi {
                 }
                 serverSocket = socket
                 boundAddress = lanIp
+                isTls = useTls
                 isRunning = true
                 lastError = null
                 val pool = Executors.newFixedThreadPool(4) { r ->
@@ -1195,10 +1224,14 @@ object PhoneApi {
                     pool.shutdown()
                 }
                 android.util.Log.i(
-                    "CybermanWatch", "phone API listening on ${lanIp ?: "*"}:$PORT")
+                    "CybermanWatch",
+                    "phone API listening on ${lanIp ?: "*"}:$PORT " +
+                        if (useTls) "(TLS)" else "(HTTP rollback)")
             } catch (e: Exception) {
-                // Port busy etc.: honest error, bridge keeps running.
+                // Port busy / cert failure etc.: honest error, bridge
+                // keeps running, API stays down (fail closed).
                 isRunning = false
+                isTls = false
                 serverSocket = null
                 lastError = "${e.javaClass.simpleName}: ${e.message}"
                 android.util.Log.w("CybermanWatch", "phone API start failed", e)
@@ -1209,6 +1242,7 @@ object PhoneApi {
     fun stop() {
         synchronized(lock) {
             isRunning = false
+            isTls = false
             boundAddress = null
             try {
                 serverSocket?.close()

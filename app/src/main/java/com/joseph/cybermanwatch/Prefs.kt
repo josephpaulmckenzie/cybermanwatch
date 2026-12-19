@@ -256,6 +256,18 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_PHONE_API_TOKEN_HASH, "") ?: ""
         set(value) { sp.edit().putString(KEY_PHONE_API_TOKEN_HASH, value).commit() }
 
+    /**
+     * Rollback only: serve the phone API over plain HTTP instead of
+     * pinned TLS. Default OFF (TLS on). Exists so a bad certificate
+     * or a Command Center without the fingerprint yet can't lock
+     * Joseph out; flipping it is always an explicit user action —
+     * the app never downgrades on its own.
+     */
+    var phoneApiHttpRollback: Boolean
+        get() = sp.getBoolean(KEY_PHONE_API_HTTP_ROLLBACK, false)
+        set(value) = sp.edit()
+            .putBoolean(KEY_PHONE_API_HTTP_ROLLBACK, value).apply()
+
     // --- CybermanServer (jailbroken iPhone 7, LAN only) ---
 
     var serverHost: String
@@ -412,6 +424,8 @@ class Prefs(context: Context) {
         private const val KEY_CLIP_HISTORY = "clip_history_enc"
         private const val KEY_PHONE_API_ENABLED = "phone_api_enabled"
         private const val KEY_PHONE_API_TOKEN_HASH = "phone_api_token_hash"
+        private const val KEY_PHONE_API_HTTP_ROLLBACK =
+            "phone_api_http_rollback"
         private const val KEY_SERVER_HOST = "cybermanserver_host"
         private const val KEY_SERVER_PORT = "cybermanserver_port"
         private const val KEY_SERVER_TOKEN = "cybermanserver_token_enc"
