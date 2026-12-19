@@ -170,6 +170,18 @@ class Prefs(context: Context) {
             }
         }
 
+    /** SHA-256 fingerprint (64 hex) of the CybermanMac agent's TLS
+     *  certificate (:8765, v2.4.2), pinned at pairing. Not a secret.
+     *  Empty = legacy plain HTTP (warned in Settings); non-empty =
+     *  pinned HTTPS only, never downgrade. Distinct from
+     *  [macTlsFingerprint] below, which pins Command Center's LAN
+     *  camera endpoint (:8772) — the two certificates differ. */
+    var macAgentTlsFingerprint: String
+        get() = sp.getString(KEY_MAC_AGENT_TLS_FINGERPRINT, "") ?: ""
+        set(value) = sp.edit()
+            .putString(KEY_MAC_AGENT_TLS_FINGERPRINT,
+                TlsPin.normalize(value) ?: value.trim()).apply()
+
     /** SHA-256 fingerprint (64 hex) of Command Center's LAN TLS
      *  certificate, pinned at pairing. Not a secret. Empty = not
      *  paired for TLS; Mac-camera calls then fail closed. */
@@ -411,6 +423,8 @@ class Prefs(context: Context) {
         private const val KEY_AIDOT_TERMINAL = "aidot_terminal_id"
         private const val KEY_AIDOT_CACHE = "aidot_cache_enc"
         private const val KEY_MAC_TLS_FINGERPRINT = "mac_tls_fingerprint"
+        private const val KEY_MAC_AGENT_TLS_FINGERPRINT =
+            "mac_agent_tls_fingerprint"
         private const val KEY_MAC_HOST = "mac_host"
         private const val KEY_MAC_PORT = "mac_port"
         private const val KEY_MAC_TOKEN = "mac_token_enc"

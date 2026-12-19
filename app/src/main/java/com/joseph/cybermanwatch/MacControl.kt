@@ -27,6 +27,15 @@ import java.util.Locale
  * Auth is "Authorization: Bearer <pairing token>"; failures come back as
  * {error:"..."} with 400/401/404/500/501.
  *
+ * Transport (v2.4.2): when a Mac-agent TLS fingerprint is paired in
+ * Settings, every request is HTTPS with that SHA-256 certificate pin
+ * (see TlsPin) and there is NO plaintext fallback — a wrong/absent
+ * certificate fails before the token is sent. Blank fingerprint =
+ * legacy plain HTTP (agent without TLS yet), warned about in Settings.
+ * This pin is distinct from the Command Center LAN-camera pin
+ * (Prefs.macTlsFingerprint, :8772); the agent pin is
+ * Prefs.macAgentTlsFingerprint (:8765).
+ *
  * Verified against the CybermanMac agent v2.0 source; Joseph's Mac runs
  * a newer (~2.3) agent, so every field is treated as optional and unknown
  * fields are ignored rather than assumed. The agent's shell/terminal
@@ -157,20 +166,49 @@ object MacCommandParser {
 object MacHttp {
 
     /**
-     * "http://host:port" from whatever the user typed as host: trims
-     * spaces, strips an http:// or https:// prefix (the agent speaks
-     * plain HTTP on the LAN), drops any trailing slash/path/query, and
-     * strips userinfo. A port embedded in the host input
-     * ("192.168.1.5:9000", "http://mac.local:9000/") wins over [port];
-     * otherwise [port] is used as given (default-port choice is the
-     * caller's). Blank host yields "" so the caller can report setup.
-     * IPv6 literals work bracketed ("[::1]") or bare ("::1").
+     * "scheme://host:port" from whatever the user typed as host: trims
+     * spaces, strips an http:// or https:// prefix, drops any trailing
+     * slash/path/query, and strips userinfo. A port embedded in the
+     * host input ("192.168.1.5:9000", "http://mac.local:9000/") wins
+     * over [port]; otherwise [port] is used as given (default-port
+     * choice is the caller's). Blank host yields "" so the caller can
+     * report setup. IPv6 literals work bracketed ("[::1]") or bare
+     * ("::1").
+     *
+     * Scheme is decided ONLY by [tlsFingerprint]: non-blank (even if
+     * malformed — MacClient rejects that before any request) means
+     * https, never http; blank means legacy plain HTTP. A scheme
+     * typed into the host field can never downgrade a pinned client.
      */
-    fun baseUrl(host: String, port: Int): String {
+    fun baseUrl(host: String, port: Int,
+                tlsFingerprint: String = ""): String {
         val (cleanHost, effectivePort) = parseHostPort(host, port)
         if (cleanHost.isEmpty()) return ""
-        return "http://$cleanHost:$effectivePort"
+        val scheme = if (tlsFingerprint.isBlank()) "http" else "https"
+        return "$scheme://$cleanHost:$effectivePort"
     }
+
+    /** True when a Mac-agent fingerprint is set: pinned HTTPS only. */
+    fun agentTlsPinned(tlsFingerprint: String): Boolean =
+        tlsFingerprint.isNotBlank()
+
+    /**
+     * Settings warning/status text for the Mac-agent transport.
+     * Blank fingerprint keeps legacy HTTP working but must say so
+     * plainly; a set fingerprint states the no-downgrade rule.
+     */
+    fun agentTransportText(tlsFingerprint: String): String =
+        if (tlsFingerprint.isBlank())
+            "⚠️ Mac agent TLS fingerprint is blank, so Mac control " +
+                "uses legacy plain HTTP on your LAN — the pairing " +
+                "token and commands are not encrypted. When the " +
+                "CybermanMac agent prints a TLS fingerprint, paste " +
+                "it here to switch to pinned HTTPS."
+        else
+            "🔒 Mac agent TLS fingerprint set: Mac control uses " +
+                "pinned HTTPS only and will never fall back to " +
+                "plain HTTP. Clear the field only to return to " +
+                "legacy HTTP."
 
     /**
      * Like [baseUrl], but [fixedPort] always wins: a port embedded in
@@ -423,6 +461,9 @@ object MacHttp {
 class MacClient(private val host: String,
                 private val port: Int,
                 private val token: String,
+                /** Mac-agent TLS pin (v2.4.2): non-blank = pinned
+                 *  HTTPS only, never downgrade; blank = legacy HTTP. */
+                private val tlsFingerprint: String = "",
                 /** Clipboard Time Machine hook (v1.8): called with the
                  *  clip text after a successful Mac clipboard get/set
                  *  so CommandHandler can record it in phone history. */
@@ -451,6 +492,14 @@ class MacClient(private val host: String,
                 "🖥️ No Mac pairing token saved. Open CybermanWatch on " +
                     "your phone and enter the token shown by the " +
                     "CybermanMac agent on your Mac.")
+        if (tlsFingerprint.isNotBlank() && !TlsPin.isValid(tlsFingerprint))
+            return MacResult.Text(
+                "🔒 Mac agent TLS fingerprint saved in Settings is " +
+                    "not 64 hex characters, so nothing was sent — " +
+                    "CybermanWatch will not fall back to plain HTTP " +
+                    "while a fingerprint is set. Re-paste the " +
+                    "fingerprint the CybermanMac agent prints, or " +
+                    "clear the field for legacy HTTP.")
 
         return try {
             when (action) {
@@ -490,6 +539,17 @@ class MacClient(private val host: String,
         } catch (e: SocketException) {
             if (action is MacCommandParser.MacAction.Sleep) sleepUnconfirmed()
             else unreachable(null)
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            MacResult.Text(
+                "🔒 Mac agent certificate doesn't match the pinned " +
+                    "TLS fingerprint at ${where()} — the agent's " +
+                    "certificate may have rotated, it may not serve " +
+                    "TLS yet, or something else answered. Check the " +
+                    "fingerprint the CybermanMac agent prints and " +
+                    "re-pair it in CybermanWatch Settings (Mac " +
+                    "control). Nothing was sent and no plain-HTTP " +
+                    "fallback was attempted. " +
+                    "(${e.javaClass.simpleName})")
         } catch (e: IOException) {
             MacResult.Text(MacHttp.requestFailureMessage(where(), e))
         } catch (e: Exception) {
@@ -603,6 +663,8 @@ class MacClient(private val host: String,
      */
     fun macBatteryText(): String? {
         if (host.isBlank() || token.isBlank() || port !in 1..65535) return null
+        if (tlsFingerprint.isNotBlank() &&
+            !TlsPin.isValid(tlsFingerprint)) return null
         return try {
             val resp = fetchJson("/api/status")
             resp.map?.let { MacHttp.batteryText(it["battery"]) }
@@ -681,9 +743,22 @@ class MacClient(private val host: String,
 
     private fun request(method: String, path: String, jsonBody: String?,
                         readTimeoutMs: Int, maxBytes: Int): RawReply {
-        val url = URL(MacHttp.baseUrl(host, port) + path)
+        // Fingerprint set => https URL + pinned socket factory below;
+        // blank => legacy http. No retry/downgrade path exists here.
+        val url = URL(MacHttp.baseUrl(host, port, tlsFingerprint) + path)
         val conn = url.openConnection() as HttpURLConnection
         try {
+            if (tlsFingerprint.isNotBlank()) {
+                val https = conn as javax.net.ssl.HttpsURLConnection
+                // Pinning is the trust decision (self-signed cert,
+                // IP host): the TrustManager verifies the exact
+                // SHA-256 fingerprint + validity in the handshake,
+                // before the Authorization header is sent.
+                https.sslSocketFactory =
+                    TlsPin.socketFactory(tlsFingerprint)
+                https.hostnameVerifier =
+                    javax.net.ssl.HostnameVerifier { _, _ -> true }
+            }
             conn.requestMethod = method
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = readTimeoutMs

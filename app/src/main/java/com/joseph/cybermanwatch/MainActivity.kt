@@ -55,6 +55,7 @@ class MainActivity : Activity() {
     private lateinit var macHostField: EditText
     private lateinit var macPortField: EditText
     private lateinit var macTokenField: EditText
+    private lateinit var macAgentFingerprintField: EditText
     private lateinit var macFingerprintField: EditText
     private lateinit var macStatusLabel: TextView
     private lateinit var relayTopicLabel: TextView
@@ -622,6 +623,22 @@ class MainActivity : Activity() {
             )
             addView(macTokenField)
             addView(revealButton(macTokenField, "Mac token"))
+            addView(infoBlock(
+                "Mac agent TLS fingerprint: if the CybermanMac " +
+                    "agent prints one at startup, paste it here " +
+                    "(colons/spaces are fine) — Mac status / lock / " +
+                    "screenshot / say / open then use pinned HTTPS " +
+                    "only, with no plain-HTTP fallback. This is a " +
+                    "different fingerprint from Command Center's " +
+                    "below. " +
+                    MacHttp.agentTransportText(
+                        prefs.macAgentTlsFingerprint)))
+            macAgentFingerprintField = input(
+                "Mac agent TLS fingerprint (64 hex, blank = legacy HTTP)",
+                InputType.TYPE_CLASS_TEXT,
+                prefs.macAgentTlsFingerprint
+            )
+            addView(macAgentFingerprintField)
             addView(infoBlock(
                 "Mac camera TLS fingerprint: Command Center prints " +
                     "it at startup (also in its status). Paste it " +
@@ -1403,6 +1420,16 @@ class MainActivity : Activity() {
             toast("Enter the Mac IP and pairing token first.")
             return false
         }
+        val agentFingerprint =
+            macAgentFingerprintField.text.toString().trim()
+        if (agentFingerprint.isNotEmpty() &&
+            !TlsPin.isValid(agentFingerprint)) {
+            toast("Mac agent TLS fingerprint must be 64 hex " +
+                "characters (colons/spaces OK), or blank for " +
+                "legacy HTTP — copy it exactly from the " +
+                "CybermanMac agent. Nothing saved.")
+            return false
+        }
         val fingerprint = macFingerprintField.text.toString().trim()
         if (fingerprint.isNotEmpty() && !TlsPin.isValid(fingerprint)) {
             toast("TLS fingerprint must be 64 hex characters " +
@@ -1418,8 +1445,11 @@ class MainActivity : Activity() {
             prefs.macHost = host
             prefs.macPort = port
             prefs.macToken = token
+            prefs.macAgentTlsFingerprint = agentFingerprint
             prefs.macTlsFingerprint = fingerprint
-            macStatusLabel.text = "Mac settings saved. Tap 'Test Mac connection'."
+            macStatusLabel.text = "Mac settings saved. " +
+                MacHttp.agentTransportText(agentFingerprint) +
+                " Tap 'Test Mac connection'."
             toast("Mac settings saved (token encrypted on this phone).")
             true
         } catch (e: Exception) {
@@ -1433,7 +1463,8 @@ class MainActivity : Activity() {
         if (!saveMacSettings()) return
         macStatusLabel.text = "Asking your Mac…"
         thread {
-            val result = MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+            val result = MacClient(prefs.macHost, prefs.macPort, prefs.macToken,
+                prefs.macAgentTlsFingerprint)
                 .execute(MacCommandParser.MacAction.Status)
             runOnUiThread {
                 macStatusLabel.text = when (result) {

@@ -1150,7 +1150,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
 
     // ---- Mac -------------------------------------------------------------
     private fun macClient() =
-        MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+        MacClient(prefs.macHost, prefs.macPort, prefs.macToken,
+            prefs.macAgentTlsFingerprint)
 
     private fun refreshMac() {
         if (!prefs.isMacConfigured()) {

@@ -494,7 +494,8 @@ object PhoneApiDispatch {
         val prefs = Prefs(context)
         val macText = if (prefs.isMacConfigured()) {
             try {
-                MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+                MacClient(prefs.macHost, prefs.macPort, prefs.macToken,
+                    prefs.macAgentTlsFingerprint)
                     .macBatteryText()
             } catch (e: Exception) {
                 null

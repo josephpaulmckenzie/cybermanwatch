@@ -421,11 +421,23 @@ once a day; changing your AiDot email/password clears it.
 
 ### 5c. Mac control (optional, new in 1.4)
 Controls your Mac from your watch through the CybermanMac agent
-(token-gated LAN HTTP, default port 8765). Setup:
+(token-gated, LAN only, default port 8765). Setup:
 1. Start the CybermanMac agent on your Mac. It prints the **Mac IP**,
-   **port**, and **pairing token**.
-2. In CybermanWatch, scroll to **Mac control**, enter those three,
-   tap **Save Mac settings**, then **Test Mac connection**.
+   **port**, and **pairing token** (and, on TLS-capable agents, a
+   **TLS fingerprint**).
+2. In CybermanWatch, scroll to **Mac control**, enter those, tap
+   **Save Mac settings**, then **Test Mac connection**.
+   **Mac agent TLS fingerprint (v2.4.2):** paste the agent's
+   fingerprint into that field and Mac status / lock / screenshot /
+   say / open (phone + wrist) use **pinned HTTPS only** — SHA-256
+   certificate pin, no plain-HTTP fallback ever; a wrong/rotated
+   certificate fails before the token is sent. Leave it **blank**
+   only for an agent without TLS yet: that keeps legacy plain HTTP
+   working, and Settings warns that the token/commands are then
+   unencrypted on your LAN. This fingerprint is **different** from
+   the Command Center (Mac camera, :8772) fingerprint field below
+   it — paste each where it belongs. The pairing token itself is
+   unchanged either way.
 3. From the watch: `mac status`, `mac lock`, `mac sleep`, `mac wake`,
    `mac screenshot`, `mac say <text>`, `mac open Safari` (or a URL) —
    or menu → 5 Mac.
