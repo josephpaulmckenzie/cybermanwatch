@@ -641,6 +641,16 @@ object SecurityCamera {
         }
     }
 
+    /**
+     * Deletes one phone-local alert's photo+video+thumbnail
+     * files (v2.3.1). Null = invalid name (nothing touched);
+     * see CameraAlertsLogic.deleteLocalAlertFiles.
+     */
+    fun deleteLocalAlert(context: Context,
+                         name: String?): AlertDeleteResult? =
+        CameraAlertsLogic.deleteLocalAlertFiles(
+            alertsDir(context), name)
+
     private val durationCache =
         java.util.concurrent.ConcurrentHashMap<String, Double>()
 

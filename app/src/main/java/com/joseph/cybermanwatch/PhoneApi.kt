@@ -143,6 +143,7 @@ enum class ApiRoute {
     CAMERA_ARM, CAMERA_DISARM, CAMERA_START, CAMERA_STOP,
     CAMERA_FRAME, CAMERA_STATUS, CAMERA_SENSITIVITY, NOTIFY,
     CAMERA_CAPTURE_MODE, CAMERA_ALERTS, CAMERA_ALERT,
+    CAMERA_ALERT_DELETE,
     MUSIC_NOWPLAYING, VIDEO, VIDEO_NOWPLAYING
 }
 
@@ -157,6 +158,16 @@ object ApiRoutes {
         val m = method.uppercase()
         val read = m == "GET" || m == "POST"
         val write = m == "POST"
+        // v2.3.1: DELETE /api/camera/alerts/<name> deletes one
+        // phone-local alert (photo+video+thumbnail). Any non-empty
+        // remainder routes here so a bad/traversal name gets the
+        // handler's 400, not a misleading 404. Token auth already
+        // ran upstream, same as GET /api/camera/alerts.
+        if (path.startsWith(ALERT_DELETE_PREFIX)) {
+            return if (m == "DELETE" &&
+                path.length > ALERT_DELETE_PREFIX.length)
+                ApiRoute.CAMERA_ALERT_DELETE else null
+        }
         return when (path) {
             "/api/status" -> if (read) ApiRoute.STATUS else null
             "/api/battery" -> if (read) ApiRoute.BATTERY else null
@@ -200,6 +211,27 @@ object ApiRoutes {
             "/api/video/nowplaying", "/api/video/status" ->
                 if (read) ApiRoute.VIDEO_NOWPLAYING else null
             else -> null
+        }
+    }
+
+    const val ALERT_DELETE_PREFIX = "/api/camera/alerts/"
+
+    /**
+     * The alert name from a DELETE /api/camera/alerts/<name>
+     * path, percent-decoded ("+" stays a literal plus in a path
+     * segment). Null when the path isn't that shape; the decoded
+     * name still goes through strict validation in the handler,
+     * so %2e%2e%2f traversal decodes and then fails with 400.
+     */
+    fun alertDeleteName(path: String): String? {
+        if (!path.startsWith(ALERT_DELETE_PREFIX)) return null
+        val raw = path.removePrefix(ALERT_DELETE_PREFIX)
+        if (raw.isEmpty()) return null
+        return try {
+            java.net.URLDecoder.decode(
+                raw.replace("+", "%2B"), "UTF-8")
+        } catch (e: Exception) {
+            raw // bad %-escape: validation will refuse it
         }
     }
 
@@ -408,6 +440,8 @@ object PhoneApiDispatch {
                             SecurityCamera.localAlerts(context))))
                 ApiRoute.CAMERA_ALERT ->
                     cameraAlertFile(context, query, body, rangeHeader)
+                ApiRoute.CAMERA_ALERT_DELETE ->
+                    cameraAlertDelete(context, path)
                 ApiRoute.NOTIFY -> notify(context, body)
                 ApiRoute.MUSIC_NOWPLAYING -> ApiResponse.json(200,
                     linkedMapOf<String, Any?>(
@@ -876,6 +910,42 @@ object PhoneApiDispatch {
         }
         return ApiResponse(
             if (range != null) 206 else 200, contentType, bytes, headers)
+    }
+
+    /**
+     * DELETE /api/camera/alerts/<name> (v2.3.1): deletes that
+     * phone-local alert's photo+video+thumbnail files. Same
+     * bearer-token auth + lockout as every endpoint (applied
+     * before routing, so no/bad token is 401). Invalid or
+     * traversal name -> 400, nothing deleted; valid name with
+     * no files on the phone -> 404; success -> 200 JSON with
+     * the deleted file names.
+     */
+    private fun cameraAlertDelete(
+        context: Context, path: String
+    ): ApiResponse {
+        val name = ApiRoutes.alertDeleteName(path)
+        val result = SecurityCamera.deleteLocalAlert(context, name)
+            ?: return ApiResponse.error(400,
+                "name must be a cyberman-motion-*.jpg or .mp4 " +
+                    "file name")
+        if (result.deleted.isEmpty() && result.failed.isEmpty()) {
+            return ApiResponse.error(404,
+                "no such alert file: $name")
+        }
+        if (result.failed.isNotEmpty()) {
+            return ApiResponse.json(500, linkedMapOf<String, Any?>(
+                "ok" to false,
+                "error" to "could not delete: " +
+                    result.failed.joinToString(", "),
+                "name" to name,
+                "deleted" to result.deleted,
+                "failed" to result.failed))
+        }
+        return ApiResponse.json(200, linkedMapOf<String, Any?>(
+            "ok" to true,
+            "name" to name,
+            "deleted" to result.deleted))
     }
 
     private fun cameraDisarm(context: Context): ApiResponse {
