@@ -4,12 +4,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * CybermanServer from the wrist (v1.9): the jailbroken iPhone 7 serves
- * JSON at http://<host>:8000/api/status and /api/files (server-v3.py).
- * Plain HTTP on the home LAN — the manifest cleartext flag already
- * permits it (same as Mac control); never port-forward the server.
- * Pure parse/format logic is unit-tested; the client is blocking, call
- * off the UI thread.
+ * CybermanServer from the wrist: the jailbroken iPhone 7 serves
+ * JSON at https://<host>:8000/api/status and /api/files
+ * (server-v5.py). v2.3.0: TLS with the certificate fingerprint
+ * pinned at pairing plus a bearer token on every request, fail
+ * closed — no plain-HTTP or trust-all fallback, and nothing is
+ * sent until both are paired. Never port-forward the server.
+ * Pure parse/format logic is unit-tested; the client is blocking,
+ * call off the UI thread.
  */
 object ServerCommandParse {
     sealed class Parsed {
@@ -108,7 +110,7 @@ object ServerFormat {
             }
         if (files.isEmpty()) {
             return "📁 No files on CybermanServer yet.\n" +
-                "Upload from a browser: http://$hostPort/files/"
+                "Upload from a browser: https://$hostPort/files/"
         }
         val shown = files.take(15)
         return buildString {
@@ -120,7 +122,7 @@ object ServerFormat {
             if (files.size > shown.size) {
                 append("\n… and ").append(files.size - shown.size).append(" more")
             }
-            append("\nDownload: http://").append(hostPort).append("/files/")
+            append("\nDownload: https://").append(hostPort).append("/files/")
         }
     }
 
@@ -138,46 +140,72 @@ object ServerFormat {
     }
 }
 
-/** Blocking LAN client for CybermanServer. Never throws. */
+/**
+ * Blocking pinned-HTTPS client for CybermanServer v5. Never throws.
+ * Trust comes only from the pinned SHA-256 certificate fingerprint
+ * (see TlsPin); the bearer token is sent only inside that TLS
+ * connection. Missing/invalid pin or token = fail closed before
+ * anything is sent.
+ */
 class CybermanServerClient(
     private val host: String,
-    private val port: Int
+    private val port: Int,
+    private val fingerprint: String,
+    private val token: String
 ) {
     private val hostPort = "$host:$port"
 
-    /** Browser URL for a server page (dashboard Files/Lights). */
-    fun browserUrl(path: String): String = "http://$hostPort$path"
+    /** Browser URL for a server page (dashboard Files/Lights).
+     *  HTTPS; the browser warns about the self-signed cert and
+     *  asks for the token once (30-day cookie). */
+    fun browserUrl(path: String): String = "https://$hostPort$path"
 
-    fun statusText(): String {
-        val body = fetch("/api/status")
-            ?: return unreachable()
-        return ServerFormat.status(body)
-            ?: "🖥 CybermanServer answered, but not with v3 status JSON. " +
-                "Update it with server-v3.py, then try 'server status' again."
+    /** Why no request may be sent, or null when paired. */
+    fun pairingError(): String? = when {
+        host.isBlank() ->
+            "🖥 No CybermanServer address saved — set it in " +
+                "CybermanWatch Settings (CybermanServer section). " +
+                "Nothing was sent."
+        !TlsPin.isValid(fingerprint) ->
+            "🖥 CybermanServer TLS fingerprint not paired yet — " +
+                "run the server-v5 update, note the fingerprint " +
+                "it prints, and enter it in CybermanWatch " +
+                "Settings (CybermanServer section). Nothing was sent."
+        token.isBlank() ->
+            "🖥 CybermanServer token not paired yet — enter the " +
+                "token the server-v5 update printed in " +
+                "CybermanWatch Settings (CybermanServer section). " +
+                "Nothing was sent."
+        else -> null
     }
 
-    /** Raw /api/files JSON, or null when unreachable (v2.1.4
-     *  camera alerts merge phone snapshots in silently). */
-    fun filesJson(): String? = fetch("/api/files")
+    fun statusText(): String {
+        val outcome = fetch("/api/status")
+        val body = outcome.body ?: return outcome.error ?: unreachable()
+        return ServerFormat.status(body)
+            ?: "🖥 CybermanServer answered, but not with v5 status " +
+                "JSON. Update it with server-v5.py, then try " +
+                "'server status' again."
+    }
+
+    /** Raw /api/files JSON, or null when unreachable/unpaired
+     *  (camera alerts merge phone snapshots in silently). */
+    fun filesJson(): String? = fetch("/api/files").body
 
     /**
-     * Downloads one hosted file's bytes (v2.1.4 alert thumbnails /
+     * Downloads one hosted file's bytes (alert thumbnails /
      * enlarge), capped so a huge file can't exhaust memory.
-     * Null when unreachable, missing, or over the cap.
+     * Null when unpaired, unreachable, missing, or over the cap.
      */
     fun fetchFileBytes(name: String,
                        maxBytes: Int = 15_000_000): ByteArray? {
+        if (pairingError() != null) return null
         val encoded = java.net.URLEncoder.encode(name, "UTF-8")
             .replace("+", "%20")
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("http://$hostPort/files/$encoded")
-                .openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_000
-                readTimeout = 10_000
-                useCaches = false
-            }
+            conn = open("/files/$encoded", "GET",
+                connectTimeoutMs = 3_000, readTimeoutMs = 10_000)
             if (conn.responseCode !in 200..299) return null
             if (conn.contentLength > maxBytes) return null
             val out = java.io.ByteArrayOutputStream()
@@ -199,30 +227,32 @@ class CybermanServerClient(
     }
 
     fun filesText(): String {
-        val body = fetch("/api/files")
-            ?: return unreachable()
+        val outcome = fetch("/api/files")
+        val body = outcome.body ?: return outcome.error ?: unreachable()
         return ServerFormat.files(body, hostPort)
-            ?: "🖥 CybermanServer answered, but not with a file list. " +
-                "Update it with server-v3.py, then try 'server files' again."
+            ?: "🖥 CybermanServer answered, but not with a file " +
+                "list. Update it with server-v5.py, then try " +
+                "'server files' again."
     }
 
     /**
      * Uploads a JPEG snapshot to /files/upload (multipart, field
-     * "file" — server-v3.py). Returns the final saved filename
-     * (server renames on collision, never overwrites), or null when
-     * unreachable/rejected. Best-effort: callers report honestly.
+     * "file" — server-v5.py). Returns the final saved filename
+     * (server renames on collision, never overwrites), or null
+     * when unpaired/unreachable/rejected.
      */
     fun uploadSnapshot(filename: String, jpeg: ByteArray): String? =
         uploadFile(filename, jpeg, "image/jpeg", readTimeoutMs = 15_000)
 
     /**
-     * Uploads any alert file (JPEG snapshot or MP4 clip, v2.1.8) to
+     * Uploads any alert file (JPEG snapshot or MP4 clip) to
      * /files/upload. Clips get a longer read timeout; callers run
      * this off the alert path so a slow server never delays the buzz.
      */
     fun uploadFile(filename: String, bytes: ByteArray,
                    contentType: String,
                    readTimeoutMs: Int = 60_000): String? {
+        if (pairingError() != null) return null
         val boundary = "----CybermanWatch" + System.nanoTime()
         val head = ("--$boundary\r\n" +
             "Content-Disposition: form-data; name=\"file\"; " +
@@ -232,18 +262,15 @@ class CybermanServerClient(
         val tail = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("http://$hostPort/files/upload").openConnection()
-                as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 3_000
-                readTimeout = readTimeoutMs
+            conn = open("/files/upload", "POST",
+                connectTimeoutMs = 3_000,
+                readTimeoutMs = readTimeoutMs).apply {
                 doOutput = true
-                // Exact length: streaming avoids buffering a whole
-                // clip in memory again; wrong length would corrupt it.
                 setFixedLengthStreamingMode(
                     head.size + bytes.size + tail.size)
                 setRequestProperty(
-                    "Content-Type", "multipart/form-data; boundary=$boundary")
+                    "Content-Type",
+                    "multipart/form-data; boundary=$boundary")
             }
             conn.outputStream.use { out ->
                 out.write(head)
@@ -262,28 +289,108 @@ class CybermanServerClient(
     }
 
     private fun unreachable(): String =
-        "🖥 Can't reach CybermanServer at $hostPort. Check the iPhone 7 " +
-            "is plugged in, jailbroken (Dopamine), on the same Wi-Fi, and " +
-            "the dashboard loads in a browser. Its IP can change — the " +
-            "address is set in CybermanWatch under 'CybermanServer'."
+        "🖥 Can't reach CybermanServer at $hostPort. Check the " +
+            "iPhone 7 is plugged in, jailbroken (Dopamine), on " +
+            "the same Wi-Fi, and the dashboard loads in a " +
+            "browser (https). Its IP can change — the address " +
+            "is set in CybermanWatch under 'CybermanServer'."
 
-    private fun fetch(path: String): String? {
+    private data class FetchOutcome(
+        val body: String?, val error: String?)
+
+    private fun fetch(path: String): FetchOutcome {
+        pairingError()?.let { return FetchOutcome(null, it) }
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("http://$hostPort$path").openConnection()
-                as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_000
-                readTimeout = 5_000
-                useCaches = false
+            conn = open(path, "GET",
+                connectTimeoutMs = 3_000, readTimeoutMs = 5_000)
+            when (val code = conn.responseCode) {
+                in 200..299 -> FetchOutcome(
+                    conn.inputStream.bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }, null)
+                401, 403 -> FetchOutcome(null,
+                    "🖥 CybermanServer rejected the token " +
+                        "(HTTP $code) at $hostPort — check the " +
+                        "token in CybermanWatch Settings matches " +
+                        "the one server-v5 printed.")
+                429 -> FetchOutcome(null,
+                    "🖥 CybermanServer locked out requests " +
+                        "(HTTP 429, too many failed logins) at " +
+                        "$hostPort — wait a minute, then check " +
+                        "the token matches.")
+                else -> FetchOutcome(null,
+                    "🖥 CybermanServer at $hostPort answered " +
+                        "HTTP $code.")
             }
-            if (conn.responseCode !in 200..299) null
-            else conn.inputStream.bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            FetchOutcome(null,
+                "🖥 CybermanServer certificate doesn't match " +
+                    "the pinned fingerprint — its certificate " +
+                    "may have rotated, or something else " +
+                    "answered. Check fingerprint.txt on the " +
+                    "iPhone and re-pair it in CybermanWatch " +
+                    "Settings (CybermanServer section). Nothing " +
+                    "was sent. (${e.javaClass.simpleName})")
         } catch (e: Exception) {
-            null
+            FetchOutcome(null, unreachable())
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    /** Pinned HTTPS connection; token only inside TLS. */
+    private fun open(path: String, method: String,
+                     connectTimeoutMs: Int,
+                     readTimeoutMs: Int): HttpURLConnection {
+        val conn = (URL("https://$hostPort$path").openConnection()
+            as javax.net.ssl.HttpsURLConnection)
+        // Pinning is the trust decision (self-signed cert, IP
+        // host): the TrustManager verified the exact fingerprint
+        // + validity during the handshake.
+        conn.sslSocketFactory = TlsPin.socketFactory(fingerprint)
+        conn.hostnameVerifier =
+            javax.net.ssl.HostnameVerifier { _, _ -> true }
+        conn.requestMethod = method
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
+        conn.useCaches = false
+        conn.instanceFollowRedirects = false
+        conn.setRequestProperty("Authorization", authHeader(token))
+        conn.setRequestProperty("User-Agent", "CybermanWatch")
+        return conn
+    }
+
+    companion object {
+        fun authHeader(token: String): String =
+            "Bearer " + token.trim()
+
+        fun requestUrl(host: String, port: Int, path: String): String =
+            "https://$host:$port$path"
+
+        /**
+         * Settings validation for pairing; returns an error
+         * message or null when host/port/fingerprint/token are
+         * all usable. Fingerprint and token are required —
+         * server v5 has no unauthenticated mode to fall back to.
+         */
+        fun validateSettings(host: String, port: Int,
+                             fingerprint: String,
+                             token: String): String? = when {
+            host.isBlank() ->
+                "Enter the CybermanServer IP first."
+            port !in 1..65535 ->
+                "Port must be 1-65535 (dashboard default is 8000)."
+            !TlsPin.isValid(fingerprint) ->
+                "CybermanServer TLS fingerprint must be 64 hex " +
+                    "characters (colons/spaces OK) — copy it " +
+                    "exactly from the server-v5 update output."
+            token.isBlank() ->
+                "Enter the CybermanServer token the server-v5 " +
+                    "update printed."
+            token.any { it.isWhitespace() } ->
+                "CybermanServer token must not contain spaces — " +
+                    "paste it exactly as printed."
+            else -> null
         }
     }
 }

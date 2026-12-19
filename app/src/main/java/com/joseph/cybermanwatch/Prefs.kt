@@ -267,6 +267,29 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_SERVER_PORT, 8000)
         set(value) = sp.edit().putInt(KEY_SERVER_PORT, value).apply()
 
+    /** CybermanServer v5 bearer token, encrypted like the Mac token. */
+    var serverToken: String
+        get() = readSecret(KEY_SERVER_TOKEN)
+        set(value) {
+            check(saveSecret(KEY_SERVER_TOKEN, value.trim())) {
+                "Could not encrypt the CybermanServer token; " +
+                    "it was NOT saved."
+            }
+        }
+
+    /** SHA-256 fingerprint (64 hex) of CybermanServer v5's TLS
+     *  certificate, pinned at pairing. Not a secret. Empty = not
+     *  paired; server calls then fail closed, nothing is sent. */
+    var serverTlsFingerprint: String
+        get() = sp.getString(KEY_SERVER_TLS_FINGERPRINT, "") ?: ""
+        set(value) = sp.edit()
+            .putString(KEY_SERVER_TLS_FINGERPRINT,
+                TlsPin.normalize(value) ?: value.trim()).apply()
+
+    fun isServerPaired(): Boolean =
+        serverHost.isNotBlank() && serverToken.isNotBlank() &&
+            TlsPin.isValid(serverTlsFingerprint)
+
     // --- Security camera (v2.0, default OFF, explicit arm only) ---
 
     /**
@@ -391,6 +414,9 @@ class Prefs(context: Context) {
         private const val KEY_PHONE_API_TOKEN_HASH = "phone_api_token_hash"
         private const val KEY_SERVER_HOST = "cybermanserver_host"
         private const val KEY_SERVER_PORT = "cybermanserver_port"
+        private const val KEY_SERVER_TOKEN = "cybermanserver_token_enc"
+        private const val KEY_SERVER_TLS_FINGERPRINT =
+            "cybermanserver_tls_fingerprint"
         private const val KEY_CAMERA_ARMED = "security_camera_armed"
         private const val KEY_CAMERA_FRONT = "security_camera_front"
         private const val KEY_CAMERA_SENSITIVITY = "security_camera_sensitivity"

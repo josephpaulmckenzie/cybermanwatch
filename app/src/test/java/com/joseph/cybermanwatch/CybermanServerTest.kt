@@ -72,7 +72,7 @@ class CybermanServerTest {
         assertTrue(text, text.contains("files (2)"))
         assertTrue(text, text.contains("notes.txt (33 B)"))
         assertTrue(text, text.contains("coin.jpg (2.4 MB)"))
-        assertTrue(text, text.contains("http://192.168.254.82:8000/files/"))
+        assertTrue(text, text.contains("https://192.168.254.82:8000/files/"))
     }
 
     @Test fun filesFormattingEmpty() {
@@ -89,5 +89,70 @@ class CybermanServerTest {
         assertEquals("1.0 KB", ServerFormat.humanSize(1024))
         assertEquals("1.0 MB", ServerFormat.humanSize(1024 * 1024))
         assertEquals("1.0 GB", ServerFormat.humanSize(1024L * 1024 * 1024))
+    }
+
+    // --- v2.3.0: CybermanServer v5 TLS pin + bearer token ---
+
+    private val pin = "ab".repeat(32)
+
+    @Test fun httpsOnlyUrls() {
+        val client = CybermanServerClient(
+            "192.168.254.82", 8000, pin, "tok123")
+        assertEquals("https://192.168.254.82:8000/files/",
+            client.browserUrl("/files/"))
+        assertEquals("https://192.168.254.82:8000/api/status",
+            CybermanServerClient.requestUrl(
+                "192.168.254.82", 8000, "/api/status"))
+    }
+
+    @Test fun authHeaderIsBearer() {
+        assertEquals("Bearer tok123",
+            CybermanServerClient.authHeader("tok123"))
+        assertEquals("Bearer tok123",
+            CybermanServerClient.authHeader("  tok123  "))
+    }
+
+    @Test fun unpairedFailsClosed() {
+        // No pin: nothing sent, clear pairing message.
+        val noPin = CybermanServerClient(
+            "192.168.254.82", 8000, "", "tok123")
+        assertTrue(noPin.pairingError()!!.contains("fingerprint"))
+        assertTrue(noPin.statusText().contains("Nothing was sent"))
+        assertNull(noPin.filesJson())
+        assertNull(noPin.fetchFileBytes("x.jpg"))
+        assertNull(noPin.uploadSnapshot("x.jpg", byteArrayOf(1)))
+        // Malformed pin also fails closed.
+        val badPin = CybermanServerClient(
+            "192.168.254.82", 8000, "not-hex", "tok123")
+        assertTrue(badPin.pairingError()!!.contains("fingerprint"))
+        // No token: fail closed even with a valid pin.
+        val noToken = CybermanServerClient(
+            "192.168.254.82", 8000, pin, "  ")
+        assertTrue(noToken.pairingError()!!.contains("token"))
+        assertNull(noToken.filesJson())
+        // Paired (colon/uppercase pin form accepted).
+        val paired = CybermanServerClient("192.168.254.82", 8000,
+            pin.uppercase().chunked(2).joinToString(":"), "tok123")
+        assertNull(paired.pairingError())
+    }
+
+    @Test fun settingsValidation() {
+        assertNull(CybermanServerClient.validateSettings(
+            "192.168.254.82", 8000, pin, "tok123"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "", 8000, pin, "tok123")!!.contains("IP"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 0, pin, "tok123")!!.contains("Port"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 70000, pin, "tok123")!!.contains("Port"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 8000, "", "tok123")!!.contains("fingerprint"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 8000, "zz".repeat(32), "tok123")!!
+            .contains("fingerprint"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 8000, pin, "")!!.contains("token"))
+        assertTrue(CybermanServerClient.validateSettings(
+            "h", 8000, pin, "two words")!!.contains("spaces"))
     }
 }
