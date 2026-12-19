@@ -759,12 +759,14 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             addView(flow(
                 btn("Files", primary = true) {
                     openBrowser(CybermanServerClient(
-                        prefs.serverHost, prefs.serverPort)
+                        prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
                         .browserUrl("/files/"))
                 },
                 btn("Lights") {
                     openBrowser(CybermanServerClient(
-                        prefs.serverHost, prefs.serverPort)
+                        prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
                         .browserUrl("/lights/"))
                 }
             ))
@@ -1285,7 +1287,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
     private fun refreshServer() {
         bg("serverStatus") {
             val result = CybermanServerClient(
-                prefs.serverHost, prefs.serverPort).statusText()
+                prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken).statusText()
             ui {
                 serverOk = result.contains("ONLINE")
                 val lines = result.lines().filter { it.isNotBlank() }
@@ -1720,7 +1723,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         // never delays Mac alerts, and failure changes nothing.
         bg("alertsServer") {
             val json = CybermanServerClient(
-                prefs.serverHost, prefs.serverPort).filesJson()
+                prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken).filesJson()
             val parsed = json?.let {
                 CameraAlertsLogic.parseServerAlerts(it)
             }
@@ -1979,7 +1983,8 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
         }
         if (alert.fromServer) {
             return CybermanServerClient(
-                prefs.serverHost, prefs.serverPort)
+                prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
                 .fetchFileBytes(name, maxBytes = cap.toInt())
         }
         if (!prefs.isMacConfigured()) return null

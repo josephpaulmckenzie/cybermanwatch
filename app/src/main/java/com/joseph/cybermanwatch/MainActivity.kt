@@ -63,6 +63,8 @@ class MainActivity : Activity() {
     private var shownApiToken: String = ""
     private lateinit var serverHostField: EditText
     private lateinit var serverPortField: EditText
+    private lateinit var serverTokenField: EditText
+    private lateinit var serverFingerprintField: EditText
     private lateinit var serverStatusLabel: TextView
     private lateinit var cameraStatusLabel: TextView
     private val cameraSensBtns = mutableMapOf<Sensitivity, Button>()
@@ -689,9 +691,13 @@ class MainActivity : Activity() {
                 "Send 'server status' or 'server files' to your bot and " +
                     "the phone asks your CybermanServer (jailbroken " +
                     "iPhone 7 dashboard) for battery/uptime/storage and " +
-                    "its hosted files. LAN only; the server IP can " +
-                    "change when it rejoins Wi-Fi — update it here if " +
-                    "'server status' says it can't reach it."
+                    "its hosted files. Server v5 is HTTPS + token only: " +
+                    "run the server-v5 update on your Mac, then paste " +
+                    "the token and TLS fingerprint it prints here to " +
+                    "pair. The token is stored encrypted. LAN only; " +
+                    "the server IP can change when it rejoins Wi-Fi — " +
+                    "update it here if 'server status' says it can't " +
+                    "reach it."
             ))
             serverHostField = input(
                 "CybermanServer IP (e.g. 192.168.254.82)",
@@ -705,13 +711,36 @@ class MainActivity : Activity() {
                 prefs.serverPort.toString()
             )
             addView(serverPortField)
+            serverTokenField = input(
+                "CybermanServer token (from server-v5 update)",
+                InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                prefs.serverToken
+            )
+            addView(serverTokenField)
+            addView(revealButton(serverTokenField, "server token"))
+            addView(infoBlock(
+                "CybermanServer TLS fingerprint: the server-v5 " +
+                    "update prints it (also fingerprint.txt on the " +
+                    "iPhone). Paste it here to pair — colons/spaces " +
+                    "are fine. If the server certificate ever " +
+                    "rotates, paste the new fingerprint here."))
+            serverFingerprintField = input(
+                "CybermanServer TLS fingerprint (64 hex)",
+                InputType.TYPE_CLASS_TEXT,
+                prefs.serverTlsFingerprint
+            )
+            addView(serverFingerprintField)
             addView(primaryButton("Save CybermanServer settings") {
                 saveServerSettings()
             })
             addView(secondaryButton("Test CybermanServer") { testServer() })
             serverStatusLabel = infoBlock(
-                "Saved address: ${prefs.serverHost}:${prefs.serverPort}. " +
-                    "Then dictate 'server status' in Mercury."
+                if (prefs.isServerPaired())
+                    "Paired: ${prefs.serverHost}:${prefs.serverPort} " +
+                        "(HTTPS + token). Tap 'Test CybermanServer'."
+                else "Not paired yet — paste the token + fingerprint " +
+                    "from the server-v5 update, then Save."
             )
             addView(serverStatusLabel)
         })
@@ -1422,35 +1451,41 @@ class MainActivity : Activity() {
 
     private fun saveServerSettings(): Boolean {
         val host = serverHostField.text.toString().trim()
-        val port = serverPortField.text.toString().trim().toIntOrNull() ?: 8000
-        if (host.isBlank()) {
-            toast("Enter the CybermanServer IP first.")
+        val port = serverPortField.text.toString().trim()
+            .toIntOrNull() ?: 8000
+        val token = serverTokenField.text.toString().trim()
+        val fingerprint = serverFingerprintField.text.toString().trim()
+        val error = CybermanServerClient.validateSettings(
+            host, port, fingerprint, token)
+        if (error != null) {
+            toast(error)
             return false
         }
-        val fingerprint = macFingerprintField.text.toString().trim()
-        if (fingerprint.isNotEmpty() && !TlsPin.isValid(fingerprint)) {
-            toast("TLS fingerprint must be 64 hex characters " +
-                "(colons/spaces OK) — copy it exactly from " +
-                "Command Center.")
-            return false
+        return try {
+            prefs.serverHost = host
+            prefs.serverPort = port
+            prefs.serverToken = token
+            prefs.serverTlsFingerprint = fingerprint
+            serverStatusLabel.text = "Saved: $host:$port (HTTPS + " +
+                "token). Tap 'Test CybermanServer', or dictate " +
+                "'server status' in Mercury."
+            toast("CybermanServer settings saved " +
+                "(token encrypted on this phone).")
+            true
+        } catch (e: Exception) {
+            serverStatusLabel.text =
+                "⚠️ CybermanServer settings NOT saved: ${e.message}"
+            toast("⚠️ CybermanServer settings NOT saved.")
+            false
         }
-        if (port !in 1..65535) {
-            toast("Port must be 1-65535 (dashboard default is 8000).")
-            return false
-        }
-        prefs.serverHost = host
-        prefs.serverPort = port
-        serverStatusLabel.text = "Saved: $host:$port. " +
-            "Dictate 'server status' in Mercury to test from the wrist."
-        toast("CybermanServer settings saved.")
-        return true
     }
 
     private fun testServer() {
         if (!saveServerSettings()) return
         serverStatusLabel.text = "Asking CybermanServer…"
         thread {
-            val result = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+            val result = CybermanServerClient(prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
                 .statusText()
             runOnUiThread { serverStatusLabel.text = result }
         }

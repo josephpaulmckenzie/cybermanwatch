@@ -1569,7 +1569,8 @@ object SecurityCamera {
                 "couldn't read it for CybermanServer upload"
             return
         }
-        val saved = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+        val saved = CybermanServerClient(prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
             .uploadFile(file.name, bytes, "video/mp4",
                 readTimeoutMs = 60_000)
         lastVideoNote = if (saved != null) {
@@ -1618,7 +1619,8 @@ object SecurityCamera {
                     if (local != null) notes += "photo saved on phone"
                     // Server upload as before (photo modes only).
                     val saved = CybermanServerClient(
-                        prefs.serverHost, prefs.serverPort)
+                        prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
                         .uploadSnapshot(photoName, jpeg)
                     notes += if (saved != null) {
                         "saved to CybermanServer /files/$saved"

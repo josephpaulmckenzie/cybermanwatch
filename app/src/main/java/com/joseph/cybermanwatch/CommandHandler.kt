@@ -854,7 +854,8 @@ class CommandHandler(private val context: Context) {
 
     private fun server(arg: String): String {
         val prefs = Prefs(context)
-        val client = CybermanServerClient(prefs.serverHost, prefs.serverPort)
+        val client = CybermanServerClient(prefs.serverHost, prefs.serverPort,
+                        prefs.serverTlsFingerprint, prefs.serverToken)
         return when (val parsed = ServerCommandParse.parse(arg)) {
             ServerCommandParse.Parsed.Status -> client.statusText()
             ServerCommandParse.Parsed.Files -> client.filesText()
