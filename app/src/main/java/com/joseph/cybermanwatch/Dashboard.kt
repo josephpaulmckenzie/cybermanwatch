@@ -2045,6 +2045,55 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
      * current alert; video plays in a VideoView with controls;
      * swipe left/right on the photo/caption also navigates.
      */
+    /**
+     * Blocking delete routed by source (v2.3.2). Null = deleted
+     * (or already gone); else a user-facing error. Paired-variant
+     * 404s are fine; auth/lockout/unreachable are reported.
+     */
+    private fun deleteAlertEverywhere(alert: CameraAlert): String? {
+        if (alert.fromPhoneLocal) {
+            val result = SecurityCamera
+                .deleteLocalAlert(activity, alert.name)
+                ?: return "Couldn't delete that alert."
+            return if (result.failed.isEmpty()) null
+                else "Couldn't delete: " +
+                    result.failed.joinToString(", ")
+        }
+        val names = CameraAlertsLogic.remoteDeleteNames(alert)
+        if (names.isEmpty()) return "Invalid alert name."
+        if (alert.fromServer) {
+            val client = CybermanServerClient(
+                prefs.serverHost, prefs.serverPort,
+                prefs.serverTlsFingerprint, prefs.serverToken)
+            var mainGone = false
+            for ((i, name) in names.withIndex()) {
+                when (val code = client.deleteFile(name)) {
+                    200 -> if (i == 0) mainGone = true
+                    404 -> if (i == 0) mainGone = true
+                    401, 403 -> return "CybermanServer rejected " +
+                        "the token (HTTP $code) — check Settings."
+                    429 -> return "CybermanServer locked out " +
+                        "requests (HTTP 429) — wait a minute."
+                    -1 -> return "Couldn't reach CybermanServer " +
+                        "to delete — is it paired and online?"
+                    else -> if (i == 0) return "CybermanServer " +
+                        "answered HTTP $code on delete."
+                }
+            }
+            return if (mainGone) null
+                else "Couldn't delete that alert from CybermanServer."
+        }
+        if (!prefs.isMacConfigured()) {
+            return "Set up Mac control in Settings first."
+        }
+        val resp = MacCameraLanClient.deleteAlert(
+            prefs.macHost, prefs.macToken,
+            prefs.macTlsFingerprint, alert)
+        return if (resp["ok"] == true) null
+            else resp["error"].asStr()
+                ?: "Command Center couldn't delete that alert."
+    }
+
     private fun openAlert(alert: CameraAlert) {
         val merged = CameraAlertsLogic.historyAlerts(
             mergedAlerts())
@@ -2165,10 +2214,9 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
                 CameraAlertsLogic.navTarget(index, 1, list.size) != null
             prevBtn.alpha = if (prevBtn.isEnabled) 1f else 0.35f
             nextBtn.alpha = if (nextBtn.isEnabled) 1f else 0.35f
-            // Delete (v2.3.1) only for alerts whose files are on
-            // this phone; Mac/server copies aren't ours to delete.
-            deleteBtn.visibility =
-                if (alert.fromPhoneLocal) View.VISIBLE else View.GONE
+            // Delete (v2.3.2) for every source: phone-local files,
+            // Mac-local via CC LAN, server via DELETE /api/files.
+            deleteBtn.visibility = View.VISIBLE
             // Save button follows the current alert type.
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.text =
                 if (alert.isVideo) "Save .mp4" else "Save .jpg"
@@ -2268,51 +2316,38 @@ class Dashboard(private val activity: Activity, private val prefs: Prefs) {
             setPadding(dp(16), dp(4), dp(16), 0)
             addView(prevBtn); addView(counter); addView(nextBtn)
         }
-        // Delete this phone alert (v2.3.1): confirm first, then
-        // photo+video+thumbnail files go, the strip/View all
-        // refresh, and the viewer closes (its list is now stale).
+        // Delete this alert (v2.3.1 phone, v2.3.2 Mac/server):
+        // confirm naming the source, delete paired files wherever
+        // they live, refresh, close viewer (its list is stale).
         deleteBtn = btn("Delete alert") {
             val alert = list[index]
-            if (!alert.fromPhoneLocal) return@btn
+            val where = CameraAlertsLogic.deleteSourceLabel(alert)
             AlertDialog.Builder(activity)
-                .setTitle("Delete this phone alert?")
+                .setTitle("Delete this ${alert.sourceLabel} alert?")
                 .setMessage(
                     "${alert.name}\n\nThe photo, video and " +
                         "thumbnail files for this alert will be " +
-                        "deleted from this phone. This can't be " +
-                        "undone.")
+                        "deleted from $where. This can't be undone.")
                 .setPositiveButton("Delete") { _, _ ->
                     stopPlayback()
                     bg("alertDelete") {
-                        val result = SecurityCamera
-                            .deleteLocalAlert(activity, alert.name)
+                        val error = deleteAlertEverywhere(alert)
                         ui {
-                            when {
-                                result == null ->
-                                    toast("Couldn't delete that alert.")
-                                result.failed.isNotEmpty() ->
-                                    toast("Couldn't delete: " +
-                                        result.failed
-                                            .joinToString(", "))
-                                result.deleted.isEmpty() -> {
-                                    toast("That alert is already gone.")
-                                    dialog.dismiss()
-                                    refreshAlerts(force = true)
-                                }
-                                else -> {
-                                    alertCache.remove(alert.cacheKey)
-                                    alertCache.remove(
-                                        alert.thumbCacheKey)
-                                    phoneAlerts = phoneAlerts
-                                        .filterNot {
-                                            it.cacheKey ==
-                                                alert.cacheKey
-                                        }
-                                    renderAlerts()
-                                    toast("Alert deleted.")
-                                    dialog.dismiss()
-                                    refreshAlerts(force = true)
-                                }
+                            if (error != null) {
+                                toast(error)
+                            } else {
+                                alertCache.remove(alert.cacheKey)
+                                alertCache.remove(alert.thumbCacheKey)
+                                macAlerts = macAlerts.filterNot {
+                                    it.cacheKey == alert.cacheKey }
+                                serverAlerts = serverAlerts.filterNot {
+                                    it.cacheKey == alert.cacheKey }
+                                phoneAlerts = phoneAlerts.filterNot {
+                                    it.cacheKey == alert.cacheKey }
+                                renderAlerts()
+                                toast("Alert deleted.")
+                                dialog.dismiss()
+                                refreshAlerts(force = true)
                             }
                         }
                     }
