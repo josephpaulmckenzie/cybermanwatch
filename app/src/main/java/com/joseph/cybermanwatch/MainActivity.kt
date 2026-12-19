@@ -347,6 +347,7 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         prefs = Prefs(this)
+        PhoneTls.init(this)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
@@ -1315,7 +1316,7 @@ class MainActivity : Activity() {
         }
         if (::apiFingerprintLabel.isInitialized) {
             // Fingerprint is safe to show/copy (not a secret); the
-            // private key never leaves the AndroidKeyStore.
+            // private key stays app-private, encrypted at rest.
             apiFingerprintLabel.text =
                 "TLS fingerprint (paste into Command Center Settings):\n" +
                     (PhoneTls.fingerprintDisplay()
