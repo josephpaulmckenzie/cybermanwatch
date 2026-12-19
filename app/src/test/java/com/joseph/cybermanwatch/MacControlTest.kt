@@ -270,10 +270,17 @@ class MacControlTest {
             this(code, "application/json", json.toByteArray(Charsets.UTF_8))
     }
 
-    /** Minimal one-request-per-connection HTTP server for the fake agent. */
+    /** Minimal one-request-per-connection HTTP server for the fake
+     *  agent; with [tlsContext] it serves the same HTTP over TLS
+     *  (pinned-agent tests, v2.4.2). */
     private class FakeAgent(
+        private val tlsContext: javax.net.ssl.SSLContext? = null,
         private val handler: (RecordedRequest) -> FakeReply
     ) : AutoCloseable {
+        private fun bind(addr: InetAddress): ServerSocket =
+            tlsContext?.serverSocketFactory
+                ?.createServerSocket(0, 16, addr)
+                ?: ServerSocket(0, 16, addr)
         val requests: MutableList<RecordedRequest> =
             Collections.synchronizedList(ArrayList())
         // Prefer IPv6 loopback: some sandboxes intercept IPv4 loopback
@@ -281,10 +288,10 @@ class MacControlTest {
         // to 127.0.0.1 where IPv6 is unavailable.
         private val bound: Pair<ServerSocket, InetAddress> = try {
             val v6 = InetAddress.getByName("::1")
-            ServerSocket(0, 16, v6) to v6
+            bind(v6) to v6
         } catch (e: Exception) {
             val v4 = InetAddress.getByName("127.0.0.1")
-            ServerSocket(0, 16, v4) to v4
+            bind(v4) to v4
         }
         private val server: ServerSocket get() = bound.first
         private val bindAddress: InetAddress get() = bound.second
@@ -745,5 +752,182 @@ class MacControlTest {
         val noToken = MacCameraLanClient.status("192.168.254.79", "  ", "a".repeat(64))
         assertEquals(false, noToken["ok"])
         assertTrue(noToken["error"].toString().contains("No Mac token"))
+    }
+
+    // ------------------------------------- Mac-agent TLS pinning (v2.4.2)
+
+    private val fakePin = "0123456789abcdef".repeat(4)
+
+    @Test fun baseUrlSchemeDecidedByFingerprintOnly() {
+        assertEquals("http://192.168.1.20:8765",
+            MacHttp.baseUrl("192.168.1.20", 8765, ""))
+        assertEquals("http://192.168.1.20:8765",
+            MacHttp.baseUrl("https://192.168.1.20", 8765, "  "))
+        assertEquals("https://192.168.1.20:8765",
+            MacHttp.baseUrl("192.168.1.20", 8765, fakePin))
+        // A typed http:// host can never downgrade a pinned client.
+        assertEquals("https://192.168.1.20:8765",
+            MacHttp.baseUrl("http://192.168.1.20", 8765, fakePin))
+        // Malformed-but-set still means https (client rejects it
+        // before sending; it must never become plain HTTP).
+        assertEquals("https://192.168.1.20:8765",
+            MacHttp.baseUrl("192.168.1.20", 8765, "not-hex"))
+        assertTrue(MacHttp.agentTlsPinned(fakePin))
+        assertFalse(MacHttp.agentTlsPinned(""))
+        assertFalse(MacHttp.agentTlsPinned("  "))
+    }
+
+    @Test fun agentTransportTextWarnsOnLegacyHttp() {
+        val legacy = MacHttp.agentTransportText("")
+        assertTrue(legacy, legacy.contains("legacy plain HTTP"))
+        assertTrue(legacy, legacy.contains("not encrypted"))
+        val pinned = MacHttp.agentTransportText(fakePin)
+        assertTrue(pinned, pinned.contains("pinned HTTPS"))
+        assertTrue(pinned, pinned.contains("never fall back"))
+    }
+
+    @Test fun clientMalformedFingerprintSendsNothing() {
+        FakeAgent { FakeReply(200, "{\"ok\":true}") }.use { agent ->
+            val msg = textOf(MacClient(
+                agent.hostForClient, agent.port, FAKE_TOKEN, "not-hex")
+                .execute(Action.Lock))
+            assertTrue(msg, msg.contains("not 64 hex"))
+            assertTrue(msg, msg.contains("will not fall back"))
+            assertEquals(0, agent.requests.size)
+            assertFalse(msg.contains(FAKE_TOKEN))
+        }
+    }
+
+    /** Self-signed TLS context + its SHA-256 fingerprint, like the
+     *  agent would present. Fake identity, generated per test. */
+    private fun fakeAgentTls(): Pair<javax.net.ssl.SSLContext, String> {
+        val keyPair = SelfSignedCert.generateKeyPair()
+        val der = SelfSignedCert.generate(
+            keyPair, "CybermanMac Agent",
+            java.math.BigInteger.valueOf(11),
+            java.util.Calendar.getInstance().apply {
+                add(java.util.Calendar.DAY_OF_YEAR, -1) }.time,
+            java.util.Calendar.getInstance().apply {
+                add(java.util.Calendar.YEAR, 10) }.time)
+        val cert = SelfSignedCert.parse(der)
+        val password = CharArray(0)
+        val ks = java.security.KeyStore.getInstance("PKCS12")
+            .apply { load(null, password) }
+        ks.setKeyEntry("mac-agent", keyPair.private, password,
+            arrayOf(cert))
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance(
+            javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(ks, password)
+        val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, null)
+        return ctx to TlsPin.fingerprintOf(cert)
+    }
+
+    @Test fun clientPinnedTlsStatusLockSayOpenScreenshot() {
+        val (ctx, pin) = fakeAgentTls()
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(), 0xE0.toByte()) +
+            ByteArray(4096) { (it % 251).toByte() }
+        FakeAgent(ctx) { req ->
+            when (req.path) {
+                "/api/ping" -> FakeReply(200,
+                    "{\"ok\":true,\"name\":\"CybermanMac\"," +
+                        "\"version\":\"2.4\",\"host\":\"mac.local\"," +
+                        "\"os\":\"darwin\"}")
+                "/api/status" -> FakeReply(200,
+                    "{\"ok\":true,\"host\":\"mac.local\"}")
+                "/api/screenshot?w=1280" ->
+                    FakeReply(200, "image/jpeg", jpeg)
+                else -> FakeReply(200, "{\"ok\":true}")
+            }
+        }.use { agent ->
+            // Colon/uppercase form, as an agent might print it.
+            val printed = pin.uppercase().chunked(2).joinToString(":")
+            val client = MacClient(agent.hostForClient, agent.port,
+                FAKE_TOKEN, printed)
+            assertTrue(textOf(client.execute(Action.Status))
+                .contains("mac.local"))
+            assertTrue(textOf(client.execute(Action.Lock))
+                .contains("locked"))
+            assertTrue(textOf(client.execute(Action.Say("hi")))
+                .contains("hi"))
+            assertTrue(textOf(client.execute(Action.Open("Safari")))
+                .contains("Safari"))
+            val shot = client.execute(Action.Screenshot)
+            assertTrue("expected Photo, got $shot",
+                shot is MacResult.Photo)
+            assertArrayEquals(jpeg, (shot as MacResult.Photo).jpeg)
+            assertTrue(agent.requests.all {
+                it.headers["authorization"] == "Bearer $FAKE_TOKEN" })
+            assertEquals(
+                listOf("/api/ping", "/api/status", "/api/power",
+                    "/api/say", "/api/open", "/api/screenshot?w=1280"),
+                agent.requests.map { it.path })
+        }
+    }
+
+    @Test fun clientWrongPinFailsClosedNoTokenSent() {
+        val (ctx, pin) = fakeAgentTls()
+        val wrongPin = (if (pin.startsWith("00")) "11" else "00") +
+            pin.drop(2)
+        FakeAgent(ctx) { FakeReply(200, "{\"ok\":true}") }.use { agent ->
+            val msg = textOf(MacClient(agent.hostForClient, agent.port,
+                FAKE_TOKEN, wrongPin).execute(Action.Lock))
+            assertTrue(msg, msg.contains("doesn't match the pinned"))
+            assertTrue(msg, msg.contains("no plain-HTTP fallback"))
+            assertFalse(msg.contains(FAKE_TOKEN))
+            // Handshake aborted before any HTTP request/token.
+            assertEquals(0, agent.requests.size)
+        }
+    }
+
+    @Test fun clientPinnedAgainstPlainHttpNeverDowngrades() {
+        // Raw plain-TCP server: whatever the pinned client sends
+        // must be a TLS ClientHello, never an HTTP request carrying
+        // the token, and the command must fail (no HTTP retry).
+        val bound = try {
+            val v6 = InetAddress.getByName("::1")
+            ServerSocket(0, 1, v6) to "[::1]"
+        } catch (e: Exception) {
+            val v4 = InetAddress.getByName("127.0.0.1")
+            ServerSocket(0, 1, v4) to "127.0.0.1"
+        }
+        val received = java.io.ByteArrayOutputStream()
+        val worker = thread(isDaemon = true) {
+            try {
+                bound.first.accept().use { s ->
+                    s.soTimeout = 3_000
+                    val buf = ByteArray(4096)
+                    try {
+                        while (true) {
+                            val n = s.getInputStream().read(buf)
+                            if (n < 0) break
+                            synchronized(received) {
+                                received.write(buf, 0, n) }
+                            // Answer like a plain-HTTP agent would
+                            // not understand TLS: just close.
+                            break
+                        }
+                    } catch (e: Exception) { /* timeout/close */ }
+                }
+            } catch (e: Exception) { /* closed */ }
+        }
+        try {
+            val msg = textOf(MacClient(bound.second,
+                bound.first.localPort, FAKE_TOKEN, fakePin)
+                .execute(Action.Lock))
+            assertFalse(msg, msg.contains("locked"))
+            assertFalse(msg.contains(FAKE_TOKEN))
+            worker.join(4_000)
+            val wire = synchronized(received) {
+                String(received.toByteArray(), Charsets.ISO_8859_1) }
+            assertFalse("token leaked in plaintext",
+                wire.contains(FAKE_TOKEN))
+            assertFalse("HTTP request sent to plain server",
+                wire.contains("/api/power"))
+            assertFalse(wire.contains("Authorization"))
+        } finally {
+            try { bound.first.close() } catch (e: Exception) { }
+        }
     }
 }

@@ -627,6 +627,7 @@ class CommandHandler(private val context: Context) {
         }
         return when (val result = MacClient(
             prefs.macHost, prefs.macPort, prefs.macToken,
+            prefs.macAgentTlsFingerprint,
             onClipboard = { text ->
                 ClipHistoryStore.record(context, text, ClipSource.MAC)
             }
@@ -893,7 +894,8 @@ class CommandHandler(private val context: Context) {
         val phone = PhoneBattery.read(context)
         val prefs = Prefs(context)
         val macText = if (prefs.isMacConfigured())
-            MacClient(prefs.macHost, prefs.macPort, prefs.macToken)
+            MacClient(prefs.macHost, prefs.macPort, prefs.macToken,
+                prefs.macAgentTlsFingerprint)
                 .macBatteryText()
         else null
         return BatteryLogic.format(
