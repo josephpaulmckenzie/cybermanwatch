@@ -814,6 +814,20 @@ object MacCameraLanClient {
             CameraAlertsLogic.alertPath(name), null,
             readTimeoutMs = 30_000)
 
+    /** Delete one Mac-local alert (v2.3.2): POST
+     *  /api/lan/camera/alert/delete {name,thumbnailName?} on the
+     *  Mac-token-guarded LAN mux; CC removes paired files. */
+    fun deleteAlert(host: String, token: String, fingerprint: String,
+                    alert: CameraAlert): Map<String, Any?> {
+        if (CameraAlertsLogic.remoteDeleteNames(alert).isEmpty()) {
+            return failure("Invalid alert name — nothing was sent.")
+        }
+        val map = linkedMapOf<String, Any?>("name" to alert.name)
+        alert.thumbnailName?.let { map["thumbnailName"] = it }
+        return request(host, token, fingerprint, "POST",
+            "/api/lan/camera/alert/delete", MiniJson.stringify(map))
+    }
+
     /**
      * Mac website video (v2.1.9): POST /api/lan/video/mac
      * {action:play|pause|toggle|volumeUp|volumeDown|setVolume,

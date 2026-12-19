@@ -545,6 +545,49 @@ object CameraAlertsLogic {
         return AlertDeleteResult(deleted, failed)
     }
 
+    /**
+     * Strict basename for a remote (Mac/server) alert file (v2.3.2):
+     * plain media name, no separators/traversal/leading dot.
+     * Null = refuse, send nothing.
+     */
+    fun validRemoteAlertName(name: String?): String? {
+        val n = name?.trim() ?: return null
+        if (n.isEmpty() || n.length > 128 || n.startsWith(".")) return null
+        if (!Regex("""[A-Za-z0-9._-]+""").matches(n) || ".." in n) return null
+        val lower = n.lowercase(Locale.US)
+        if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".png") || lower.endsWith(".mp4"))) return null
+        return n
+    }
+
+    /**
+     * Files to delete for one remote alert (v2.3.2): main file
+     * first, then its thumbnail / paired same-stem variants.
+     * Empty = invalid name, delete nothing. Missing paired
+     * variants are expected (404 tolerated by callers).
+     */
+    fun remoteDeleteNames(alert: CameraAlert): List<String> {
+        val main = validRemoteAlertName(alert.name) ?: return emptyList()
+        if (isThumbName(main)) return emptyList()
+        val out = mutableListOf(main)
+        alert.thumbnailName?.let { validRemoteAlertName(it) }
+            ?.takeIf { it != main }?.let { out += it }
+        stemOf(main)?.let { stem ->
+            for (cand in listOf("$stem.jpg", "$stem.jpeg",
+                    "$stem-thumb.jpg", "$stem-thumb.jpeg", "$stem.mp4")) {
+                if (cand != main && cand !in out) out += cand
+            }
+        }
+        return out
+    }
+
+    /** Where an alert's files live, for delete confirm text. */
+    fun deleteSourceLabel(alert: CameraAlert): String = when {
+        alert.fromPhoneLocal -> "this phone"
+        alert.fromServer -> "CybermanServer"
+        else -> "your Mac (Command Center)"
+    }
+
     /** Byte cap for serving one local alert file. */
     fun localAlertCapBytes(name: String): Long =
         if (isVideoName(name)) 32L * 1024 * 1024 else 8L * 1024 * 1024

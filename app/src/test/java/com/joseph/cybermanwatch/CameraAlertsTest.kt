@@ -596,4 +596,29 @@ class CameraAlertsTest {
         assertFalse(maps[1].containsKey("thumbnailName"))
         assertFalse(maps[1].containsKey("durationSec"))
     }
+
+    @Test fun remoteDeleteNamesPairAndValidation() {
+        val mac = CameraAlert("mac-motion-a.mp4", 1L, 2L, "Mac",
+            false, type = "video",
+            thumbnailName = "mac-motion-a.jpg")
+        assertEquals(
+            listOf("mac-motion-a.mp4", "mac-motion-a.jpg",
+                "mac-motion-a.jpeg", "mac-motion-a-thumb.jpg",
+                "mac-motion-a-thumb.jpeg"),
+            CameraAlertsLogic.remoteDeleteNames(mac))
+        val server = CameraAlert("cyberman-motion-b.jpg", 1L, 2L,
+            "Phone", true)
+        assertEquals("cyberman-motion-b.jpg",
+            CameraAlertsLogic.remoteDeleteNames(server).first())
+        assertEquals("CybermanServer",
+            CameraAlertsLogic.deleteSourceLabel(server))
+        assertEquals("your Mac (Command Center)",
+            CameraAlertsLogic.deleteSourceLabel(mac))
+        for (bad in listOf("../evil.jpg", "a/b.jpg", ".hidden.jpg",
+                "x.txt", "mac-motion-a-thumb.jpg", "")) {
+            val a = CameraAlert(bad, 1L, 2L, "Mac", false)
+            assertTrue(bad, CameraAlertsLogic
+                .remoteDeleteNames(a).isEmpty())
+        }
+    }
 }

@@ -226,6 +226,29 @@ class CybermanServerClient(
         }
     }
 
+    /**
+     * DELETE /api/files/<name> (server v6, v2.3.2): returns HTTP
+     * code (200 deleted, 404 already gone, 401/429 auth), or -1
+     * when unpaired/unreachable/invalid name — nothing sent then.
+     */
+    fun deleteFile(name: String): Int {
+        if (pairingError() != null) return -1
+        val safe = CameraAlertsLogic.validRemoteAlertName(name)
+            ?: return -1
+        val encoded = java.net.URLEncoder.encode(safe, "UTF-8")
+            .replace("+", "%20")
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = open("/api/files/$encoded", "DELETE",
+                connectTimeoutMs = 3_000, readTimeoutMs = 5_000)
+            conn.responseCode
+        } catch (e: Exception) {
+            -1
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun filesText(): String {
         val outcome = fetch("/api/files")
         val body = outcome.body ?: return outcome.error ?: unreachable()
